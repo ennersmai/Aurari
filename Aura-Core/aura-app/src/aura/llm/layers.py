@@ -22,8 +22,42 @@ from aura.models.identity import IdentityContext
 from aura.models.learning import LearningContext
 from aura.models.appraisal import Appraisal
 from aura.orchestrator.tool_loop import NativeCalls
+from aura import turn_trace
+from aura.engines.recall.assembly import estimate_tokens
 
 logger = logging.getLogger(__name__)
+
+
+def _note_prompt_blocks(
+    system_prompt: str,
+    marks: list,
+    history: list,
+    user_input: str,
+    native_tools: list | None,
+) -> None:
+    """Token count per L3 prompt block for the turn trace (P2-15a). Never raises.
+
+    ``marks`` are the builder's ``(block, end_offset)`` pairs; a block that
+    appears twice (identity) is summed. Counts only, never the text.
+    """
+    try:
+        blocks: dict[str, int] = {}
+        last = 0
+        for name, end in marks:
+            if end > last:
+                blocks[name] = blocks.get(name, 0) + estimate_tokens(system_prompt[last:end])
+            last = max(last, end)
+        if native_tools:
+            schemas = json.dumps(to_openai_tools(native_tools), separators=(",", ":"))
+            blocks["tools"] = blocks.get("tools", 0) + estimate_tokens(schemas)
+        blocks["history"] = sum(
+            estimate_tokens(m.get("content") or "") for m in history
+            if isinstance(m, dict) and isinstance(m.get("content"), str)
+        )
+        blocks["user_message"] = estimate_tokens(user_input or "")
+        turn_trace.note_prompt_blocks(blocks)
+    except Exception as exc:  # noqa: BLE001 - tracing never breaks a turn
+        logger.debug("prompt block count failed: %s", exc)
 
 
 class SynthesisContext:
@@ -1270,7 +1304,7 @@ CRITICAL REQUIREMENTS:
         
         return self._build_l3_system_prompt(context, time_str, relevant_memories)
     
-    def _build_l3_system_prompt(self, context: SynthesisContext, time_str: str, relevant_memories: list = None, include_tools: bool = True) -> str:
+    def _build_l3_system_prompt(self, context: SynthesisContext, time_str: str, relevant_memories: list = None, include_tools: bool = True, marks: list | None = None) -> str:
         """
         Helper to build consistent XML-structured prompts for L3 (Stream & Standard).
         
@@ -1283,6 +1317,9 @@ CRITICAL REQUIREMENTS:
             relevant_memories: List of retrieved memories (optional)
             include_tools: Render ``<available_tools>``; false when the schemas
                 travel through the model API's native ``tools`` parameter (W2-37)
+            marks: When a list, ``(block_name, end_offset)`` pairs are appended to
+                it after each section, for the turn trace token count per block
+                (P2-15a). The prompt is the same either way.
             
         Returns:
             XML-structured system prompt
@@ -1305,6 +1342,8 @@ CRITICAL REQUIREMENTS:
 </user_profile>
 
 """
+        if marks is not None:
+            marks.append(("identity", len(prompt)))
         
         # 1.1 Knowledge / Insights (Elevated Priority)
         packet = getattr(context, "packet", None)
@@ -1314,6 +1353,8 @@ CRITICAL REQUIREMENTS:
                 prompt += text
         elif context.learning_context and context.learning_context.insights:
             prompt += render_insights(context.learning_context.insights[:8], context.learning_context.mastery_level)
+        if marks is not None:
+            marks.append(("insights", len(prompt)))
 
         # Identity context
         if context.identity_context:
@@ -1336,6 +1377,8 @@ CRITICAL REQUIREMENTS:
                     prompt += f"    <tool>{cap}</tool>\n"
                 prompt += "  </capabilities>\n"
             prompt += "</identity>\n"
+        if marks is not None:
+            marks.append(("identity", len(prompt)))
 
         # 1.6 TITANS Latent Intuition (Session 7 — MAC: Memory as Context)
         # Injected immediately after Identity per TITANS architecture spec.
@@ -1346,6 +1389,8 @@ CRITICAL REQUIREMENTS:
                 prompt += text + "\n"
         elif hasattr(context, 'latent_intuition_xml') and context.latent_intuition_xml:
             prompt += context.latent_intuition_xml + "\n"
+        if marks is not None:
+            marks.append(("latent", len(prompt)))
 
         # 1.5 Cold Start Context (Session 5) — injected before any per-query retrieval
         if packet is not None:
@@ -1354,6 +1399,8 @@ CRITICAL REQUIREMENTS:
                 prompt += text + "\n"
         elif hasattr(context, 'cold_start_xml') and context.cold_start_xml:
             prompt += context.cold_start_xml + "\n"
+        if marks is not None:
+            marks.append(("cold_start", len(prompt)))
 
         # 2. Emotional State
         if context.emotional_state:
@@ -1371,6 +1418,8 @@ CRITICAL REQUIREMENTS:
         # 2.5 Resonance Score (Emotion-Learning Bridge)
         if context.resonance_score is not None:
             prompt += f"<resonance_score>{context.resonance_score:.2f}</resonance_score>\n"
+        if marks is not None:
+            marks.append(("emotion", len(prompt)))
 
         # 4. Goals & Pursuit
         if context.goal_context and context.goal_context.active_goals:
@@ -1446,6 +1495,9 @@ The marker MUST use the EXACT goal_id from the suggestions above.
 </pursuit_suggestions>
 """
 
+        if marks is not None:
+            marks.append(("goals", len(prompt)))
+
         # 5. Memories (multi-signal retrieval with emotional resonance)
         if relevant_memories:
             if isinstance(relevant_memories, str):
@@ -1465,6 +1517,8 @@ The marker MUST use the EXACT goal_id from the suggestions above.
                             prompt += f" emotional_context='{emo_str}'"
                     prompt += f">{mem.content}</memory>\n"
                 prompt += "</relevant_memories>\n"
+        if marks is not None:
+            marks.append(("memories", len(prompt)))
 
         # 6. Critique (Self-Correction)
         if context.recent_critique:
@@ -1477,6 +1531,8 @@ The marker MUST use the EXACT goal_id from the suggestions above.
         if context.prompt_notes:
             lines = "".join(f"  {n}\n" for n in context.prompt_notes)
             prompt += f"<notes>\n{lines}</notes>\n"
+        if marks is not None:
+            marks.append(("notes", len(prompt)))
 
         # 6.2. Skills (G5-05): the index as one-liners, the body of the chosen skill only.
         if context.skill_index or context.skill_body:
@@ -1489,6 +1545,8 @@ The marker MUST use the EXACT goal_id from the suggestions above.
                     f"{context.skill_body}\n</skill_in_use>\n"
                 )
             prompt += "</skills>\n"
+        if marks is not None:
+            marks.append(("skills", len(prompt)))
 
         # 6.4. Tools offered to the model for this turn (W2-35)
         if include_tools and context.offered_tools:
@@ -1498,6 +1556,8 @@ The marker MUST use the EXACT goal_id from the suggestions above.
                 prompt += f'    <input_schema>{json.dumps(tool.input_schema, separators=(",", ":"))}</input_schema>\n'
                 prompt += "  </tool>\n"
             prompt += "</available_tools>\n"
+        if marks is not None:
+            marks.append(("tools", len(prompt)))
 
         # 6.5. Final Agent Instruction (Non-Negotiable Tool Calls)
         prompt += """<AGENT_ACTION_RULE>
@@ -1523,6 +1583,8 @@ DO NOT provide a conversational response when a tool call is required. ONLY outp
 - Simply BE emotional, don't DESCRIBE being emotional
 </response_guidelines>
 """
+        if marks is not None:
+            marks.append(("rules", len(prompt)))
         
         return prompt
 
@@ -1590,7 +1652,8 @@ DO NOT provide a conversational response when a tool call is required. ONLY outp
         
         # Use Helper to build XML-structured prompt
         # Pass the pre-formatted XML block (string) — not a list of Memory objects
-        system_prompt = self._build_l3_system_prompt(context, time_str, memory_xml or None, include_tools=not native_tools)
+        prompt_marks: list | None = [] if turn_trace.active() else None
+        system_prompt = self._build_l3_system_prompt(context, time_str, memory_xml or None, include_tools=not native_tools, marks=prompt_marks)
         
         # Log insight count and a preview of the prompt for debugging
         insight_count = len(context.learning_context.insights) if context.learning_context and context.learning_context.insights else 0
@@ -1612,6 +1675,9 @@ DO NOT provide a conversational response when a tool call is required. ONLY outp
 
         # Add current input
         messages.append({"role": "user", "content": context.user_input})
+        if prompt_marks is not None:
+            _note_prompt_blocks(system_prompt, prompt_marks, context_trimmed, context.user_input,
+                                tools if native_tools else None)
 
         # Configure Reasoning for OpenRouter
         reasoning_config = None
@@ -1847,7 +1913,8 @@ If you include any text before or after the JSON, the system will fail."""
             time_str = now.strftime('%Y-%m-%d %H:%M:%S UTC')
 
         # Full rich context (same as standard L3)
-        system_prompt = self._build_l3_system_prompt(context, time_str, memory_xml or None, include_tools=not native_tools)
+        prompt_marks: list | None = [] if turn_trace.active() else None
+        system_prompt = self._build_l3_system_prompt(context, time_str, memory_xml or None, include_tools=not native_tools, marks=prompt_marks)
 
         messages = [{"role": "system", "content": system_prompt}]
         # Apply context length truncation (3090 VRAM safeguard — inference cockpit slider)
@@ -1856,6 +1923,9 @@ If you include any text before or after the JSON, the system will fail."""
         )
         messages.extend(context_trimmed)
         messages.append({"role": "user", "content": context.user_input})
+        if prompt_marks is not None:
+            _note_prompt_blocks(system_prompt, prompt_marks, context_trimmed, context.user_input,
+                                tools if native_tools else None)
 
         # Configure Reasoning for OpenRouter
         reasoning_config = {"effort": "high"} if reasoning_enabled else {"effort": "none"}

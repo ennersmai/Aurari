@@ -36,6 +36,7 @@ from aura.api.routes import agenda as agenda_routes
 from aura.api.routes import autonomy as autonomy_routes
 from aura.api.routes import aura_events as aura_events_routes
 from aura.api.routes import discord as discord_routes
+from aura.api.routes import inspector as inspector_routes
 from aura.discord.bot import bot_instance as discord_bot
 from aura.executor.task_queue import get_task_queue
 from aura.orchestrator.session_runtime import get_session_runtime
@@ -559,6 +560,7 @@ app.include_router(skills_routes.router, tags=["skills"])
 app.include_router(aura_events_routes.router, tags=["aura-events"])
 app.include_router(agenda_routes.router, tags=["agenda"])
 app.include_router(autonomy_routes.router, tags=["autonomy"])
+app.include_router(inspector_routes.router, tags=["inspector"])
 
 # WebSocket endpoints
 @app.websocket("/ws/emotion")

@@ -2690,6 +2690,45 @@ class Settings(BaseSettings):
         description="Most recent pending items scanned for overlap per owner turn (B5-04).",
     )
 
+    # P2-15a: turn trace (Mind Inspector turn view). Names, counts and timings only.
+    turn_trace_enabled: bool = Field(
+        default=False,
+        validation_alias="AURA_TURN_TRACE_ENABLED",
+        description="P2-15a: record one turn_trace row per chat turn (spans with timings, models, "
+                    "tokens and cost; tokens per prompt block). Collected in memory, written once in "
+                    "the background. Off means no records and the turn is unchanged.",
+    )
+    turn_trace_keep_last: int = Field(
+        default=500,
+        ge=1,
+        validation_alias="AURA_TURN_TRACE_KEEP_LAST",
+        description="Most turn_trace rows kept; older rows are deleted on each write (P2-15a).",
+    )
+    turn_trace_keep_days: int = Field(
+        default=14,
+        ge=1,
+        validation_alias="AURA_TURN_TRACE_KEEP_DAYS",
+        description="turn_trace rows older than this many days are deleted on each write (P2-15a).",
+    )
+    turn_trace_max_spans: int = Field(
+        default=400,
+        ge=10,
+        validation_alias="AURA_TURN_TRACE_MAX_SPANS",
+        description="Most spans kept for one turn; later spans are counted but dropped (P2-15a).",
+    )
+    inspector_turns_default_limit: int = Field(
+        default=20,
+        ge=1,
+        validation_alias="AURA_INSPECTOR_TURNS_DEFAULT_LIMIT",
+        description="Page size of GET /inspector/turns when no limit is given (P2-15a).",
+    )
+    inspector_turns_max_limit: int = Field(
+        default=100,
+        ge=1,
+        validation_alias="AURA_INSPECTOR_TURNS_MAX_LIMIT",
+        description="Largest page size GET /inspector/turns accepts (P2-15a).",
+    )
+
     # =========================================================================
     # Utility Helper
     # =========================================================================

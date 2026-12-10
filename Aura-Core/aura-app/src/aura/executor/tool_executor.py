@@ -13,6 +13,7 @@ import os
 import time
 from typing import Any, Dict, Literal, Optional, Tuple
 
+from aura import turn_trace
 from aura.config import settings
 from aura.db.client import get_db_client
 from aura.executor.tool_registry import get_tool_registry
@@ -1009,11 +1010,14 @@ class ToolExecutor:
         results = []
         for tool_call in tool_calls:
             self.logger.info(f"🔧 Executing tool call: {tool_call.get('tool', 'unknown')} with args: {tool_call.get('arguments', {})}")
-            result = await self.execute_tool_call(
-                tool_call, requester_role=requester_role, venue=venue, session=session,
-                **({"conversation_id": conversation_id} if conversation_id else {}),
-                **({"autonomous": autonomous} if autonomous is not None else {}),
-            )
+            # P2-15a: one span per tool call (name and outcome only, never arguments).
+            with turn_trace.span("tool", "tool", tool=str(tool_call.get("tool", "unknown"))) as tool_span:
+                result = await self.execute_tool_call(
+                    tool_call, requester_role=requester_role, venue=venue, session=session,
+                    **({"conversation_id": conversation_id} if conversation_id else {}),
+                    **({"autonomous": autonomous} if autonomous is not None else {}),
+                )
+                tool_span.set(ok=bool(result.get("success")) if isinstance(result, dict) else None)
             self.logger.info(f"🔧 Tool execution result - success: {result.get('success')}, result length: {len(str(result.get('result', '')))}, error: {result.get('error')}")
             results.append(result)
         

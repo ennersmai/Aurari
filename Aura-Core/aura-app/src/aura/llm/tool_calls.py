@@ -24,6 +24,9 @@ class ModelTurn:
     text: str
     tool_calls: list[dict]
     cost: float = 0.0  # USD for this call when the provider reports it (OpenRouter usage.cost)
+    # Provider usage {tokens_in, tokens_out, cost_usd} (None values when not reported);
+    # None when the provider gave no usage at all. Read by the turn trace (P2-15a).
+    usage: dict | None = None
 
 
 class UsageText(str):

@@ -257,6 +257,7 @@ class OpenRouterClient:
                         msg.get("tool_calls") if isinstance(msg, dict) else None
                     ),
                     cost=_usage_cost(data),
+                    usage=read_usage(data),
                 )
             if content is None or (isinstance(content, str) and content.strip() == ""):
                 # Exponential fallback: content → reasoning → reasoning_details

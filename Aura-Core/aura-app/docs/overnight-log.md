@@ -3098,3 +3098,4 @@ TaskQueueService could not write to a database built from the real schema script
 - FU-06 live chat_message in the chat: Sonnet. Supervisor fix: addMessage ignores an id already shown (push + poll duplicate).
 - P2-15 split into P2-15a (backend, now) and P2-15b (frontend, waits for /design approval).
 - Full suite: 1835 passed, 4 skipped; vitest 121 passed; frontend build ok.
+- P2-15a turn trace (backend) and /inspector/turns API: Opus. Passed review; also fixed an existing crash (RoundUsage concatenated into text with native tools on and budgets off). Full suite: 1849 passed, 4 skipped.

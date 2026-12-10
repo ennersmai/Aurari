@@ -380,6 +380,9 @@ async def run_tool_loop(
             if isinstance(chunk, NativeCalls):
                 native_calls = chunk.calls
                 continue
+            if isinstance(chunk, RoundUsage):
+                # Cost is only enforced on the budgeted path; never text (P2-15a fix).
+                continue
             yield LoopEvent("delta", chunk)
             round_text += chunk
 

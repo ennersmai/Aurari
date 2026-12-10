@@ -160,3 +160,27 @@ DEFINE FIELD IF NOT EXISTS sage_calls ON autonomy_budget TYPE int DEFAULT 0;
 DEFINE FIELD IF NOT EXISTS task_graphs ON autonomy_budget TYPE int DEFAULT 0;
 DEFINE FIELD IF NOT EXISTS updated_at ON autonomy_budget TYPE datetime;
 DEFINE FIELD IF NOT EXISTS origin ON task TYPE option<string>;
+
+-- Turn trace (P2-15a): one row per chat turn for the Mind Inspector. Names, counts,
+-- timings, models, tokens and cost only; never prompt text, user text or tool arguments.
+DEFINE TABLE IF NOT EXISTS turn_trace SCHEMAFULL;
+DEFINE FIELD IF NOT EXISTS turn_id ON turn_trace TYPE string;
+DEFINE FIELD IF NOT EXISTS started_at ON turn_trace TYPE datetime;
+DEFINE FIELD IF NOT EXISTS finished_at ON turn_trace TYPE option<datetime>;
+DEFINE FIELD IF NOT EXISTS duration_ms ON turn_trace TYPE option<float>;
+DEFINE FIELD IF NOT EXISTS outcome ON turn_trace TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS stream ON turn_trace TYPE option<bool>;
+DEFINE FIELD IF NOT EXISTS venue ON turn_trace TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS requester_role ON turn_trace TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS route ON turn_trace TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS tier ON turn_trace TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS prompt_blocks ON turn_trace TYPE option<object> FLEXIBLE;
+DEFINE FIELD IF NOT EXISTS prompt_tokens ON turn_trace TYPE option<int>;
+DEFINE FIELD IF NOT EXISTS user_message_share ON turn_trace TYPE option<float>;
+DEFINE FIELD IF NOT EXISTS spans ON turn_trace TYPE option<array<object>> FLEXIBLE;
+DEFINE FIELD IF NOT EXISTS spans_dropped ON turn_trace TYPE option<int>;
+DEFINE FIELD IF NOT EXISTS consult ON turn_trace TYPE option<array<object>> FLEXIBLE;
+DEFINE FIELD IF NOT EXISTS total_cost_usd ON turn_trace TYPE option<float>;
+DEFINE FIELD IF NOT EXISTS cost_complete ON turn_trace TYPE option<bool>;
+DEFINE INDEX IF NOT EXISTS turn_trace_started ON turn_trace FIELDS started_at;
+DEFINE INDEX IF NOT EXISTS turn_trace_turn_id ON turn_trace FIELDS turn_id UNIQUE;

@@ -13,6 +13,7 @@ from enum import Enum
 from typing import Any, Literal
 from uuid import uuid4
 
+from aura import turn_trace
 from aura.clock import get_clock
 from aura.config import settings
 from aura.db.client import get_db_client
@@ -134,6 +135,46 @@ class _AppraisalHandle:
     def __init__(self) -> None:
         self.task: "asyncio.Task | None" = None
         self.handed_off = False
+
+
+def _recall_span_fields(packet: Any) -> dict[str, Any]:
+    """Counts for the recall span (P2-15a): the recall trace id and token totals."""
+    trace = getattr(packet, "trace", None)
+    if trace is None:
+        return {"ok": False}
+    items = getattr(trace, "items", None) or []
+    return {
+        "ok": True,
+        "recall_turn_id": getattr(trace, "turn_id", None),
+        "tokens_before": getattr(trace, "tokens_before", None),
+        "tokens_after": getattr(trace, "tokens_after", None),
+        "items": len(items),
+        "kept": sum(1 for i in items if getattr(i, "fate", None) == "kept"),
+    }
+
+
+def _end_round_span(
+    span: Any, user_input: str, loop_input: str, round_text: str,
+    usage: Any = None, cost: Any = None, calls: int | None = None,
+) -> None:
+    """Close an L3 round span with its prompt blocks, tokens and cost (P2-15a). Never raises."""
+    if not turn_trace.active():
+        return
+    try:
+        blocks = turn_trace.take_prompt_blocks(user_input, loop_input)
+        tokens_in_est = sum(blocks.values()) if blocks else estimate_tokens(loop_input or "")
+        span.end(
+            prompt_blocks=blocks,
+            native_calls=calls,
+            **turn_trace.llm_fields(
+                usage if isinstance(usage, dict) else None,
+                tokens_in_est,
+                estimate_tokens(round_text if isinstance(round_text, str) else ""),
+                cost=cost if isinstance(cost, (int, float)) else None,
+            ),
+        )
+    except Exception:  # noqa: BLE001 - tracing never breaks a turn
+        span.end()
 
 
 class Orchestrator:
@@ -1157,8 +1198,12 @@ Constraints:
         chosen_skills: list | None = None,
         turn_tools: list[str] | None = None,
     ) -> None:
-        """Schedule the post-response chain in the background (never awaited here)."""
-        asyncio.create_task(self._post_response_chain(
+        """Schedule the post-response chain in the background (never awaited here).
+
+        With a turn trace (P2-15a) the chain runs under a ``post_response`` span and
+        the trace is finished and written when the chain ends.
+        """
+        chain = self._post_response_chain(
             user_input=user_input,
             response=response,
             emotional_before=emotional_before,
@@ -1181,7 +1226,12 @@ Constraints:
                 if chosen_skills
                 else {}
             ),
-        ))
+        )
+        trace = turn_trace.current()
+        if trace is not None:
+            trace.handed_off = True
+            chain = turn_trace.run_post(trace, chain)
+        asyncio.create_task(chain)
 
     def _count_user_turn(self, conversation_id: str | None) -> int:
         """Bump and return this conversation's user turn count (P2-30, in process)."""
@@ -1255,11 +1305,13 @@ Constraints:
     def _start_background_appraisal(self, **kwargs: Any) -> "asyncio.Task":
         """Start one appraisal task and keep a strong reference until it ends (P2-05)."""
         tasks = self.__dict__.setdefault("_appraisal_tasks", set())
+        appraisal_span = turn_trace.begin("appraisal", "llm", model=settings.active_l4_model, parallel=True)
         task = asyncio.create_task(self._appraise_message(**kwargs))
         tasks.add(task)
 
         def _done(t: "asyncio.Task") -> None:
             tasks.discard(t)
+            appraisal_span.end(cancelled=t.cancelled())
             if not t.cancelled() and t.exception() is not None:
                 self.logger.warning(f"Parallel appraisal task failed: {t.exception()}")
 
@@ -1364,6 +1416,7 @@ Constraints:
             from aura.engines.recall.engine import get_recall_engine
             packet: ContextPacket | None = None
             working_set = await self._working_set_offer(user_id, user_input, requester_role, venue)
+            recall_span = turn_trace.begin("recall")
             try:
                 packet = await get_recall_engine().recall(RecallRequest(
                     user_id=user_id,
@@ -1383,6 +1436,7 @@ Constraints:
             except Exception as e:
                 self.logger.warning(f"Recall engine failed (non-critical): {e}")
                 packet = None
+            recall_span.end(**_recall_span_fields(packet))
 
             cold_start_xml = packet.block_text("cold_start") if packet else None
             latent_intuition_xml = packet.block_text("latent") if packet else None
@@ -1518,6 +1572,7 @@ Constraints:
         from aura.engines.recall.engine import get_recall_engine
         packet: ContextPacket | None = None
         working_set = await self._working_set_offer(user_id, user_input, requester_role, venue)
+        recall_span = turn_trace.begin("recall")
         try:
             packet = await get_recall_engine().recall(RecallRequest(
                 user_id=user_id,
@@ -1537,6 +1592,7 @@ Constraints:
         except Exception as e:
             self.logger.warning(f"Recall engine failed (non-critical): {e}")
             packet = None
+        recall_span.end(**_recall_span_fields(packet))
 
         cold_start_xml = packet.block_text("cold_start") if packet else None
         latent_intuition_xml = packet.block_text("latent") if packet else None
@@ -1647,6 +1703,10 @@ Constraints:
                 skill_name=ctx.skill_name,
             )
 
+            round_span = turn_trace.begin(
+                "l3_round", "llm", parent="generation", model=settings.active_l3_model,
+                round=round_idx, final=final,
+            )
             round_response = await self.llm_layers.l3_synthesis(
                 loop_context,
                 max_history_messages=context_window_size,
@@ -1658,6 +1718,12 @@ Constraints:
                 round_text = round_response.text or ""
             else:
                 round_text = round_response
+            _end_round_span(
+                round_span, user_input, loop_input, round_text,
+                usage=getattr(round_response, "usage", None),
+                cost=getattr(round_response, "cost", None),
+                calls=len(round_response.tool_calls or []) if isinstance(round_response, ModelTurn) else None,
+            )
             self._publish_trace("L3", "synthesis_complete", {
                 "model": settings.active_l3_model,
                 "round": round_idx,
@@ -1736,7 +1802,8 @@ Constraints:
     ) -> str | None:
         """Seed the tool loop with a deterministic forced tool call."""
         self.logger.info("[WRENCH] Using FORCED TOOL CALL MODE to seed the tool loop")
-        raw_tool_call = await self.llm_layers.l3_tool_call_mode(query=user_input, tool_schema=tool_schema_str)
+        with turn_trace.span("forced_seed", "llm", model=settings.active_l3_model):
+            raw_tool_call = await self.llm_layers.l3_tool_call_mode(query=user_input, tool_schema=tool_schema_str)
         self.logger.info(f"[BOX] Raw tool call from forced mode: {raw_tool_call[:300]}...")
         seed_calls = self.tool_executor.extract_tool_calls(raw_tool_call)
         if seed_calls:
@@ -1798,14 +1865,21 @@ Constraints:
             )
 
             round_response = ""
-            async for chunk in self.llm_layers.stream_l3_synthesis(
-                loop_context,
-                reasoning_enabled=reasoning_enabled,
-                tools=None if final else ctx.offered_tools,
-            ):
-                if isinstance(chunk, str):
-                    round_response += chunk
-                yield chunk
+            round_span = turn_trace.begin(
+                "l3_round", "llm", parent="generation", model=settings.active_l3_model,
+                round=round_idx, final=final, stream=True,
+            )
+            try:
+                async for chunk in self.llm_layers.stream_l3_synthesis(
+                    loop_context,
+                    reasoning_enabled=reasoning_enabled,
+                    tools=None if final else ctx.offered_tools,
+                ):
+                    if isinstance(chunk, str):
+                        round_response += chunk
+                    yield chunk
+            finally:
+                _end_round_span(round_span, user_input, loop_input, round_response)
             # --- Telemetry: L3 synthesis complete ---
             self._publish_trace("L3", "synthesis_complete", {
                 "model": settings.active_l3_model,
@@ -1870,6 +1944,13 @@ Constraints:
         it, so a turn that never reaches the chain never appraises.
         """
         handle = _AppraisalHandle()
+        # P2-15a: the turn trace (None with turn_trace_enabled off). Handed to the
+        # post-response chain when one is scheduled; otherwise finished here.
+        trace, trace_token = turn_trace.start(
+            stream=kwargs.get("stream"),
+            venue=kwargs.get("venue", "app"),
+            requester_role=kwargs.get("requester_role", "owner"),
+        )
         stages = self._turn_stages(*args, appraisal=handle, **kwargs)
         # B2-04: the one place both entry points pass. Sync, no await; pre-empts autonomous work.
         from aura.orchestrator import workspace as _workspace
@@ -1881,11 +1962,23 @@ Constraints:
         try:
             async for ev in stages:
                 yield ev
+        except GeneratorExit:
+            if trace is not None:
+                trace.annotate(outcome="aborted")
+            raise
+        except BaseException:
+            if trace is not None:
+                trace.annotate(outcome="error")
+            raise
         finally:
             _workspace.turn_finished()
             if handle.task is not None and not handle.handed_off:
                 handle.task.cancel()
             await stages.aclose()
+            if trace is not None:
+                if not trace.handed_off:
+                    turn_trace.finish(trace)
+                turn_trace.detach(trace_token)
 
     async def _turn_stages(
         self,
@@ -1959,16 +2052,20 @@ Constraints:
             pass
 
         # Stage 2: resolve the session namespace and identity overlay.
-        turn_session = await self._resolve_session(session_id)
+        with turn_trace.span("session"):
+            turn_session = await self._resolve_session(session_id)
 
         # Stage 3: sleep gating + system commands (bypass intent classification).
+        pre_span = turn_trace.begin("pre_intent")
         reply = await self._pre_intent_reply(user_input, user_id)
         if reply is None and settings.autonomy_enabled:
             # P2-33: the owner's "autonomy N" (owner only, app or her DM).
             from aura.autonomy.command import handle_chat as autonomy_command
 
             reply = await autonomy_command(user_input, requester_role, venue)
+        pre_span.end(replied=reply is not None)
         if reply is not None:
+            turn_trace.annotate(outcome="pre_intent")
             if stream:
                 for char in reply:
                     yield TurnEvent("delta", char)
@@ -1990,10 +2087,13 @@ Constraints:
             )
 
         # Stage 4: L1 intent classification, telemetry, teaching lane.
-        intent_data, intent, teaching_reply = await self._classify_intent(
-            user_input, user_id, stream=stream, speaker=speaker
-        )
+        with turn_trace.span("l1", "llm", model=settings.active_l1_model) as l1_span:
+            intent_data, intent, teaching_reply = await self._classify_intent(
+                user_input, user_id, stream=stream, speaker=speaker
+            )
+            l1_span.set(intent=intent, route=intent_data.get("route") if settings.l1_routes_enabled else None)
         if teaching_reply is not None:
+            turn_trace.annotate(outcome="teaching")
             if stream:
                 for char in teaching_reply:
                     yield TurnEvent("delta", char)
@@ -2009,7 +2109,9 @@ Constraints:
             stakes = intent_data.get("stakes", 0.0)
 
         # Stage 5: forced-tool resolution (tool reflex fast lane).
-        use_forced_tool_mode, tool_schema_str = await self._resolve_forced_tool(intent, intent_data)
+        with turn_trace.span("forced_tool") as ft_span:
+            use_forced_tool_mode, tool_schema_str = await self._resolve_forced_tool(intent, intent_data)
+            ft_span.set(forced=bool(use_forced_tool_mode))
 
         # Stage 6: gather engine context (emotion/learning/identity/goal + memory).
         profile = active_profile() if settings.tier_profiles_enabled else None
@@ -2027,25 +2129,31 @@ Constraints:
                 "tier_name": profile.name,
                 **profile.model_dump(),
             })
+        turn_trace.annotate(
+            route=route, tier=TIER_NAMES.get(settings.model_stack_index, "lean"),
+        )
         if appraisal is not None and appraisal.task is not None:
             # Wait for the appraisal up to the deadline, before any emotion state is
             # read for this turn. If it is not done it is NOT cancelled: it finishes
             # in the background and applies to the next turn.
-            await asyncio.wait(
-                {appraisal.task}, timeout=settings.appraisal_turn_deadline_ms / 1000
-            )
+            with turn_trace.span("appraisal_wait") as wait_span:
+                await asyncio.wait(
+                    {appraisal.task}, timeout=settings.appraisal_turn_deadline_ms / 1000
+                )
+                wait_span.set(appraisal="this_turn" if appraisal.task.done() else "next_turn")
             self._publish_trace("L4", "appraisal_timing", {
                 "appraisal": "this_turn" if appraisal.task.done() else "next_turn",
             })
-        ctx = await self._gather_turn_context(
-            user_input,
-            user_id,
-            history_for_turn,
-            stream=stream,
-            venue=venue,
-            recall_token_budget=recall_budget_tokens(profile) if profile else None,
-            requester_role=requester_role,
-        )
+        with turn_trace.span("context"):
+            ctx = await self._gather_turn_context(
+                user_input,
+                user_id,
+                history_for_turn,
+                stream=stream,
+                venue=venue,
+                recall_token_budget=recall_budget_tokens(profile) if profile else None,
+                requester_role=requester_role,
+            )
         ctx.tier_profile = profile
         ctx.route = route
         ctx.stakes = stakes
@@ -2061,6 +2169,7 @@ Constraints:
 
             begin_consult_turn()
         # Stage 6.5: select the tools to offer the model this turn (W2-35).
+        sel_span = turn_trace.begin("tool_selection")
         try:
             tier_args = (
                 {"top_k": profile.tools_offered_max, "exclude": gated_tools_denied(profile)}
@@ -2083,14 +2192,17 @@ Constraints:
         except Exception as e:
             self.logger.warning(f"Tool selection failed (non-critical): {e}")
             ctx.offered_tools = []
+        sel_span.end(offered=len(ctx.offered_tools or []))
 
         # Stage 6.6: skill index and the chosen skill's body (G5-05). No model call.
-        await self._select_skills(ctx, user_input, requester_role, profile)
+        with turn_trace.span("skills"):
+            await self._select_skills(ctx, user_input, requester_role, profile)
 
         # Stage 7: cache the system prompt for debugging (before synthesis).
         await self._cache_system_prompt(ctx.synthesis_context, user_input, user_id)
 
         # Stage 8: generation (streaming or blocking).
+        gen_span = turn_trace.begin("generation")
         if stream:
             response = ""
             async for event in self._generate_streaming(
@@ -2117,6 +2229,9 @@ Constraints:
                 tool_schema_str,
                 requester_role,
             )
+        gen_span.end()
+        turn_trace.capture_consult()
+        turn_trace.annotate(outcome="reply")
 
         # Stage 9: schedule the post-response chain (L4/L2/etc.) in the background.
         self._schedule_post_response(
@@ -2506,8 +2621,10 @@ Constraints:
             # P2-05: already started at turn start; never appraise the message again.
             # Wait for it (if the deadline passed it is still running) so the
             # experience log and L2 below see the fresh state, as they do today.
+            turn_trace.step("post.appraisal_wait")
             await asyncio.wait({appraisal_task})
         elif settings.emotion_appraisal_enabled and settings.layer_l4_enabled:
+            turn_trace.step("post.appraisal", "llm", model=settings.active_l4_model)
             await self._appraise_message(
                 user_input=user_input,
                 conversation_history=conversation_history,
@@ -2515,6 +2632,7 @@ Constraints:
                 speaker=speaker,
             )
         elif settings.layer_l4_enabled:
+            turn_trace.step("post.l4_emotion", "llm", model=settings.active_l4_model)
             await self._apply_l4_emotion_analysis(
                 user_input=user_input,
                 aura_response=response,
@@ -2523,6 +2641,7 @@ Constraints:
         
         # 2. Log Experience (Now captured with potential new emotional state)
         # We need to get the FRESH state
+        turn_trace.step("post.experience")
         emotional_current = await self.emotion_engine.get_current_state()
         
         experience_id = await self._log_interaction_experience(
@@ -2538,6 +2657,7 @@ Constraints:
         #     own failures; the ring is keyed by conversation id, or by user id
         #     when the turn has none.
         if settings.outcome_signals_enabled:
+            turn_trace.step("post.outcome")
             from aura.engines.learning.outcomes import track_turn_outcome
             from aura.llm.embeddings import get_embeddings_client
 
@@ -2564,6 +2684,7 @@ Constraints:
         #    A failure here must never affect the turn, which has already been
         #    answered and had its experience logged.
         if settings.memory_v2_write_enabled:
+            turn_trace.step("post.episode")
             try:
                 from aura.llm.embeddings import get_embeddings_client
 
@@ -2605,6 +2726,7 @@ Constraints:
         # 3b. Feedback on the recalled facts (W4-06). Logs its own failures.
         used_fact_ids: list[str] = []
         if settings.recall_feedback_enabled and packet is not None:
+            turn_trace.step("post.recall_feedback")
             from aura.engines.recall.feedback import record_feedback
             from aura.llm.embeddings import get_embeddings_client
 
@@ -2615,6 +2737,7 @@ Constraints:
         # 3c. Attribution (G5-04): one skill_use per skill chosen for this turn.
         #     The outcome arrives with a later turn. Never affects the turn.
         if chosen_skills and settings.skills_v2_enabled and settings.skill_attribution_enabled:
+            turn_trace.step("post.skill_attribution")
             try:
                 from aura.engines.learning.skill_stats import record_skill_use
                 from aura.engines.learning.skill_store import SkillStore
@@ -2636,6 +2759,7 @@ Constraints:
 
         # 4. Run L2 Analysis (if enabled AND L2 layer not bypassed via inference cockpit)
         if enable_l2 and settings.layer_l2_enabled:
+            turn_trace.step("post.l2", "llm", model=settings.active_l2_model)
             await self._async_l2_analysis(
                 user_input=user_input,
                 aura_response=response,
