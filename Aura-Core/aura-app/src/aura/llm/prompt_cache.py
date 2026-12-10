@@ -9,11 +9,12 @@ after each section (P2-15a). :func:`reorder` cuts the legacy prompt at those
 marks and joins the sections again as
 
 1. stable: the system protocol (without the time), identity (narrative, values,
-   capabilities), the action rule and response guidelines;
+   capabilities), with prompt v2 the <how_you_work> guide (P2-12), the action
+   rule (v1 only) and response guidelines;
 2. semi-stable: goals;
 3. volatile: the current time, then every other block in its legacy order
-   (insights, latent, cold start, emotion, memories, notes, skills, tools, and
-   any block added later).
+   (insights, latent, cold start, emotion, memories, notes, skills, tools, the
+   v2 <this_turn> block, and any block added later).
 
 No section's wording changes (D10); only the time line moves out of the stable
 prefix, so the prefix is byte-identical for identical stable inputs.
@@ -31,7 +32,8 @@ EMPTY_TIME_LINE = "  <time></time>\n"
 # Legacy mark names. The legacy prompt has two "identity" marks: the first ends
 # the protocol section (system_protocol, system_context, user_profile), the
 # second the <identity> block.
-STABLE_ORDER = ("protocol", "identity", "rules")
+# "guide" is the P2-12 <how_you_work> block (prompt v2 only; absent otherwise).
+STABLE_ORDER = ("protocol", "identity", "guide", "rules")
 SEMI_STABLE = ("goals",)
 
 

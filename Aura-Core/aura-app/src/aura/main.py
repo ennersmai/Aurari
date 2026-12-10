@@ -348,6 +348,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     task_routes.set_dependencies(task_queue)
     logger.info("✓ Task Queue initialized")
 
+    # P2-23: Striatum weights (only when AURA_STRIATUM_MODE is not off; never raises).
+    if settings.striatum_mode != "off":
+        from aura.engines.striatum.store import load_on_boot as load_striatum
+
+        await load_striatum()
+
     # Set engine references in routes
     emotion_routes.set_emotion_engine(emotion_engine)
     learning_routes.set_learning_engine(learning_engine)

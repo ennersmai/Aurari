@@ -3105,3 +3105,7 @@ TaskQueueService could not write to a database built from the real schema script
 - P2-21 MCP tools through presence (risk execute, same gates): Sonnet. Passed review; wiring carded as FU-09.
 - P2-40 context budget split, dedup, rolling summary: Opus. Supervisor fix: the summary respects the cockpit L5 switch.
 - Full suite: 1928 passed, 4 skipped.
+- P2-12 prompt v2 (AURA_PROMPT_V2_ENABLED): Opus. Passed review; legacy prompt snapshot-tested byte-identical.
+- P2-22 Striatum features: Sonnet. Passed review.
+- P2-23 Striatum model and store: Opus. Supervisor fix: numpy added as a direct dependency.
+- Full suite: 1971 passed, 4 skipped.

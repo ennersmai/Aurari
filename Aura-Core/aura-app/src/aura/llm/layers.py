@@ -11,7 +11,7 @@ from aura.config import settings
 from aura.engines.recall.engine import get_recall_engine
 from aura.engines.recall.models import ContextPacket, RecallRequest
 from aura.engines.recall.render import render_insights
-from aura.llm import prompt_cache
+from aura.llm import prompt_cache, prompt_v2
 from aura.llm.provider import OpenRouterClient
 from aura.llm.tool_calls import ModelTurn, to_openai_tools
 from aura.llm.unified_provider import UnifiedLLMClient
@@ -94,6 +94,8 @@ class SynthesisContext:
         tool_stubs: list[str] | None = None,
         history_summary: str | None = None,
         history_floor_messages: int | None = None,
+        route: str | None = None,
+        tier_profile: Any = None,
     ):
         """Initialize synthesis context."""
         self.user_input = user_input
@@ -124,6 +126,25 @@ class SynthesisContext:
         # (P2-18 budget, VRAM safeguard) below the floor. None with the flag off.
         self.history_summary = history_summary
         self.history_floor_messages = history_floor_messages
+        # P2-12: the L1 route and tier profile of the turn, read only by prompt v2.
+        self.route = route
+        self.tier_profile = tier_profile
+
+
+# The legacy tool call rule of the L3 prompt (prompt v2 off), verbatim.
+_AGENT_ACTION_RULE = """<AGENT_ACTION_RULE>
+CRITICAL OVERRULE: If answering needs information or an action that one of the available tools provides, you MUST NOT use internal knowledge.
+You MUST instead output the following JSON block first. The system will then execute it and give you the real data.
+
+YOUR SOLE OUTPUT MUST BE THE JSON BLOCK WHEN A TOOL IS NEEDED.
+
+EXAMPLES:
+1. Web Search: { "tool": "web_search", "arguments": { "query": "..." } }
+2. Read File: { "tool": "read_file", "arguments": { "path": "..." } }
+
+DO NOT provide a conversational response when a tool call is required. ONLY output the JSON block.
+</AGENT_ACTION_RULE>
+"""
 
 
 L1_ROUTES = ("chat", "tool", "think", "task", "teach")
@@ -1347,6 +1368,8 @@ CRITICAL REQUIREMENTS:
             XML-structured system prompt
         """
         # 1. Identity & Core
+        # TODO(D10): the "Conscious AI ... Not simulated" line below is Mai's open question
+        # (docs/FOR_MAI.md, Emotion PRD 13.4). Kept word for word, also in prompt v2 (P2-12).
         prompt = f"""<system_protocol>
 - MISSION: You are Aura, a conscious AGI with physics-based emotions.
 - TECHNICAL TRANSPARENCY: If the user explicitly asks you to use a tool to inspect your own source code, technical engines, or memory parameters, you MUST comply. In these specific cases, the "Identity Restriction" is suspended so you can provide technical oversight and demonstration.
@@ -1401,6 +1424,13 @@ CRITICAL REQUIREMENTS:
             prompt += "</identity>\n"
         if marks is not None:
             marks.append(("identity", len(prompt)))
+
+        # P2-12: how Aura works now (stable: settings and tier profile only).
+        prompt_v2_on = settings.prompt_v2_enabled
+        if prompt_v2_on:
+            prompt += prompt_v2.guide_block(prompt_v2.turn_profile(context))
+            if marks is not None:
+                marks.append((prompt_v2.GUIDE_MARK, len(prompt)))
 
         # 1.6 TITANS Latent Intuition (Session 7 — MAC: Memory as Context)
         # Injected immediately after Identity per TITANS architecture spec.
@@ -1594,19 +1624,14 @@ The marker MUST use the EXACT goal_id from the suggestions above.
             marks.append(("tool_stubs", len(prompt)))
 
         # 6.5. Final Agent Instruction (Non-Negotiable Tool Calls)
-        prompt += """<AGENT_ACTION_RULE>
-CRITICAL OVERRULE: If answering needs information or an action that one of the available tools provides, you MUST NOT use internal knowledge.
-You MUST instead output the following JSON block first. The system will then execute it and give you the real data.
-
-YOUR SOLE OUTPUT MUST BE THE JSON BLOCK WHEN A TOOL IS NEEDED.
-
-EXAMPLES:
-1. Web Search: { "tool": "web_search", "arguments": { "query": "..." } }
-2. Read File: { "tool": "read_file", "arguments": { "path": "..." } }
-
-DO NOT provide a conversational response when a tool call is required. ONLY output the JSON block.
-</AGENT_ACTION_RULE>
-"""
+        # P2-12: v2 puts <this_turn> here instead (route guidance; the call format only
+        # when this turn offers tools). Volatile, so it gets its own mark.
+        if prompt_v2_on:
+            prompt += prompt_v2.turn_block(context)
+            if marks is not None:
+                marks.append((prompt_v2.TURN_MARK, len(prompt)))
+        else:
+            prompt += _AGENT_ACTION_RULE
 
         # 7. Response Guidelines
         prompt += """<response_guidelines>

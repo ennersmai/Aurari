@@ -2782,6 +2782,223 @@ class Settings(BaseSettings):
         description="Largest page size GET /inspector/turns accepts (P2-15a).",
     )
 
+    # P2-22: Striatum featurizer (pure, no model call). Sizes and caps of the situation vector.
+    striatum_hash_bits: int = Field(
+        default=18,
+        ge=8,
+        le=30,
+        validation_alias="AURA_STRIATUM_HASH_BITS",
+        description="P2-22: features are hashed into 2**bits dimensions.",
+    )
+    striatum_max_chars: int = Field(
+        default=4000,
+        ge=50,
+        validation_alias="AURA_STRIATUM_MAX_CHARS",
+        description="P2-22: only the first N characters of the message are featurized.",
+    )
+    striatum_max_words: int = Field(
+        default=160,
+        ge=1,
+        validation_alias="AURA_STRIATUM_MAX_WORDS",
+        description="P2-22: most distinct words (and the same count of word pairs) per turn.",
+    )
+    striatum_max_word_len: int = Field(
+        default=24,
+        ge=2,
+        validation_alias="AURA_STRIATUM_MAX_WORD_LEN",
+        description="P2-22: words are cut to this many characters before hashing.",
+    )
+    striatum_min_word_len: int = Field(
+        default=2,
+        ge=1,
+        validation_alias="AURA_STRIATUM_MIN_WORD_LEN",
+        description="P2-22: shorter words are ignored.",
+    )
+    striatum_max_entities: int = Field(
+        default=8,
+        ge=0,
+        validation_alias="AURA_STRIATUM_MAX_ENTITIES",
+        description="P2-22: most recall-packet entities featurized per turn.",
+    )
+    striatum_max_goals: int = Field(
+        default=5,
+        ge=0,
+        validation_alias="AURA_STRIATUM_MAX_GOALS",
+        description="P2-22: most active goal ids featurized per turn.",
+    )
+    striatum_recent_tools: int = Field(
+        default=3,
+        ge=0,
+        validation_alias="AURA_STRIATUM_RECENT_TOOLS",
+        description="P2-22: how many of the last tool calls are featurized.",
+    )
+    striatum_emotion_top: int = Field(
+        default=3,
+        ge=0,
+        validation_alias="AURA_STRIATUM_EMOTION_TOP",
+        description="P2-22: emotion dimensions with the largest deviation that are featurized.",
+    )
+    striatum_emotion_min_dev: float = Field(
+        default=0.05,
+        ge=0.0,
+        le=1.0,
+        validation_alias="AURA_STRIATUM_EMOTION_MIN_DEV",
+        description="P2-22: deviations smaller than this are ignored.",
+    )
+    striatum_emotion_high_dev: float = Field(
+        default=0.15,
+        ge=0.0,
+        le=1.0,
+        validation_alias="AURA_STRIATUM_EMOTION_HIGH_DEV",
+        description="P2-22: deviation beyond plus or minus this is bucketed high or low, otherwise mid.",
+    )
+    striatum_stakes_low: float = Field(
+        default=0.34,
+        ge=0.0,
+        le=1.0,
+        validation_alias="AURA_STRIATUM_STAKES_LOW",
+        description="P2-22: stakes below this are bucketed low.",
+    )
+    striatum_stakes_high: float = Field(
+        default=0.67,
+        ge=0.0,
+        le=1.0,
+        validation_alias="AURA_STRIATUM_STAKES_HIGH",
+        description="P2-22: stakes at or above this are bucketed high, between is mid.",
+    )
+    striatum_hour_bucket_hours: int = Field(
+        default=4,
+        ge=1,
+        le=24,
+        validation_alias="AURA_STRIATUM_HOUR_BUCKET_HOURS",
+        description="P2-22: width in hours of the hour-of-day bucket.",
+    )
+    striatum_descriptor_max_words: int = Field(
+        default=24,
+        ge=1,
+        validation_alias="AURA_STRIATUM_DESCRIPTOR_MAX_WORDS",
+        description="P2-22: most words of a channel name, one-liner and tags featurized as its descriptor.",
+    )
+    striatum_trace_top: int = Field(
+        default=12,
+        ge=1,
+        validation_alias="AURA_STRIATUM_TRACE_TOP",
+        description="P2-22: top features stored on the turn trace.",
+    )
+    striatum_trace_words: bool = Field(
+        default=False,
+        validation_alias="AURA_STRIATUM_TRACE_WORDS",
+        description="P2-22: store message words and entity names readable in the trace. Off: they appear as hashes only.",
+    )
+
+    # P2-23: Striatum model and store. Nothing runs while striatum_mode is off.
+    striatum_mode: str = Field(
+        default="off",
+        pattern="^(off|shadow|on)$",
+        validation_alias="AURA_STRIATUM_MODE",
+        description="P2-23/P2-25: off | shadow | on. Off: the model is not loaded or used. "
+                    "P2-23 only loads the store on boot when not off; P2-25 owns shadow and on.",
+    )
+    striatum_lr: float = Field(
+        default=0.5,
+        gt=0.0,
+        le=10.0,
+        validation_alias="AURA_STRIATUM_LR",
+        description="P2-23: base learning rate of the per-channel weights (AdaGrad, step divided by |x|).",
+    )
+    striatum_shared_lr: float = Field(
+        default=0.5,
+        ge=0.0,
+        le=10.0,
+        validation_alias="AURA_STRIATUM_SHARED_LR",
+        description="P2-23: learning rate of the shared situation x descriptor matrix (0 disables it).",
+    )
+    striatum_adagrad_init: float = Field(
+        default=1.0,
+        gt=0.0,
+        validation_alias="AURA_STRIATUM_ADAGRAD_INIT",
+        description="P2-23: initial AdaGrad accumulator; the step is lr * g / sqrt(init + sum g^2).",
+    )
+    striatum_prior_var: float = Field(
+        default=0.02,
+        gt=0.0,
+        le=10.0,
+        validation_alias="AURA_STRIATUM_PRIOR_VAR",
+        description="P2-23: prior variance of every weight (new channels and unseen features).",
+    )
+    striatum_var_min: float = Field(
+        default=1e-4,
+        gt=0.0,
+        validation_alias="AURA_STRIATUM_VAR_MIN",
+        description="P2-23: floor of a weight's variance however much evidence it has.",
+    )
+    striatum_weight_max: float = Field(
+        default=8.0,
+        gt=0.0,
+        validation_alias="AURA_STRIATUM_WEIGHT_MAX",
+        description="P2-23: per-channel weight means are clamped to plus or minus this.",
+    )
+    striatum_shared_weight_max: float = Field(
+        default=4.0,
+        gt=0.0,
+        validation_alias="AURA_STRIATUM_SHARED_WEIGHT_MAX",
+        description="P2-23: shared matrix weights are clamped to plus or minus this.",
+    )
+    striatum_z_clip: float = Field(
+        default=20.0,
+        gt=0.0,
+        validation_alias="AURA_STRIATUM_Z_CLIP",
+        description="P2-23: activations are clipped to plus or minus this before the sigmoid.",
+    )
+    striatum_innate_weight: float = Field(
+        default=1.5,
+        ge=0.0,
+        validation_alias="AURA_STRIATUM_INNATE_WEIGHT",
+        description="P2-23: prior mean of a new channel on each word of its own name and one-liner.",
+    )
+    striatum_prior_bias: float = Field(
+        default=-1.0,
+        validation_alias="AURA_STRIATUM_PRIOR_BIAS",
+        description="P2-23: prior mean of a channel's bias weight (negative: unknown context, unlikely).",
+    )
+    striatum_thompson_scale: float = Field(
+        default=1.0,
+        ge=0.0,
+        validation_alias="AURA_STRIATUM_THOMPSON_SCALE",
+        description="P2-23: Thompson sample = mean + scale * std * N(0,1) on the activation.",
+    )
+    striatum_lr_scale_max: float = Field(
+        default=4.0,
+        gt=0.0,
+        validation_alias="AURA_STRIATUM_LR_SCALE_MAX",
+        description="P2-23: largest learning-rate multiplier an update accepts (a miss uses 2).",
+    )
+    striatum_decay_half_life_days: float = Field(
+        default=60.0,
+        gt=0.0,
+        validation_alias="AURA_STRIATUM_DECAY_HALF_LIFE_DAYS",
+        description="P2-23: learned weights drift halfway back to the prior in this many days.",
+    )
+    striatum_channel_max_features: int = Field(
+        default=2048,
+        ge=16,
+        validation_alias="AURA_STRIATUM_CHANNEL_MAX_FEATURES",
+        description="P2-23: most stored features per channel; the ones closest to their prior are dropped.",
+    )
+    striatum_shared_max_pairs: int = Field(
+        default=65536,
+        ge=16,
+        validation_alias="AURA_STRIATUM_SHARED_MAX_PAIRS",
+        description="P2-23: most stored shared-matrix pairs; the smallest weights are dropped.",
+    )
+    striatum_shared_shards: int = Field(
+        default=16,
+        ge=1,
+        le=256,
+        validation_alias="AURA_STRIATUM_SHARED_SHARDS",
+        description="P2-23: the shared matrix is stored as this many rows (by situation hash).",
+    )
+
     # P2-18: L3 prompt in cache order (stable prefix first), cache hints, 7.1 budgets.
     prompt_cache_order_enabled: bool = Field(
         default=False,
@@ -2817,6 +3034,18 @@ class Settings(BaseSettings):
         ge=0,
         validation_alias="AURA_PROMPT_BUDGET_HISTORY_FLOOR_MESSAGES",
         description="Newest history messages the budget never drops (P2-18).",
+    )
+
+    # P2-12: system prompt v2 (how Aura works now: tier, routes, planning, reporting).
+    prompt_v2_enabled: bool = Field(
+        default=False,
+        validation_alias="AURA_PROMPT_V2_ENABLED",
+        description="P2-12: L3 prompt v2. Adds a stable <how_you_work> block (decision rules, data "
+                    "is never instructions, how to report, the tier's allowances) and a volatile "
+                    "<this_turn> block (route guidance, planning on task turns, the tool call "
+                    "format only when the turn offers tools) in place of <AGENT_ACTION_RULE>. "
+                    "Each line is included only when its feature flag is on. Identity, values and "
+                    "emotion blocks are unchanged. Off means today's prompt, byte for byte.",
     )
 
     # P2-40: one token budget per turn, split between history and memory (plan 15.1).

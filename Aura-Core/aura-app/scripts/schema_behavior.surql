@@ -203,3 +203,40 @@ DEFINE FIELD IF NOT EXISTS model ON conversation_summary TYPE option<string>;
 DEFINE FIELD IF NOT EXISTS created_at ON conversation_summary TYPE option<datetime>;
 DEFINE FIELD IF NOT EXISTS updated_at ON conversation_summary TYPE option<datetime>;
 DEFINE INDEX IF NOT EXISTS conversation_summary_key ON conversation_summary FIELDS conversation UNIQUE;
+
+-- Striatum (P2-23): learned tool and skill selection weights. Sparse arrays are base64 of
+-- little-endian raw bytes (keys int64, values float64); see engines/striatum/store.py.
+-- One row per channel; the shared situation x descriptor matrix in a few shard rows; one meta row.
+DEFINE TABLE IF NOT EXISTS striatum_channel SCHEMAFULL;
+DEFINE FIELD IF NOT EXISTS channel ON striatum_channel TYPE string;
+DEFINE FIELD IF NOT EXISTS keys ON striatum_channel TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS dev ON striatum_channel TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS ev ON striatum_channel TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS grad2 ON striatum_channel TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS prior ON striatum_channel TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS desc_keys ON striatum_channel TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS desc_vals ON striatum_channel TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS desc_names ON striatum_channel TYPE option<array<string>>;
+DEFINE FIELD IF NOT EXISTS n_features ON striatum_channel TYPE option<int>;
+DEFINE FIELD IF NOT EXISTS n_updates ON striatum_channel TYPE option<int>;
+DEFINE FIELD IF NOT EXISTS version ON striatum_channel TYPE option<int>;
+DEFINE FIELD IF NOT EXISTS hash_bits ON striatum_channel TYPE option<int>;
+DEFINE FIELD IF NOT EXISTS last_decay_at ON striatum_channel TYPE option<datetime>;
+DEFINE FIELD IF NOT EXISTS created_at ON striatum_channel TYPE option<datetime>;
+DEFINE FIELD IF NOT EXISTS updated_at ON striatum_channel TYPE option<datetime>;
+DEFINE INDEX IF NOT EXISTS striatum_channel_name ON striatum_channel FIELDS channel UNIQUE;
+DEFINE TABLE IF NOT EXISTS striatum_shared SCHEMAFULL;
+DEFINE FIELD IF NOT EXISTS shard ON striatum_shared TYPE int;
+DEFINE FIELD IF NOT EXISTS keys ON striatum_shared TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS w ON striatum_shared TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS grad2 ON striatum_shared TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS n_pairs ON striatum_shared TYPE option<int>;
+DEFINE FIELD IF NOT EXISTS version ON striatum_shared TYPE option<int>;
+DEFINE FIELD IF NOT EXISTS updated_at ON striatum_shared TYPE option<datetime>;
+DEFINE INDEX IF NOT EXISTS striatum_shared_shard ON striatum_shared FIELDS shard UNIQUE;
+DEFINE TABLE IF NOT EXISTS striatum_meta SCHEMAFULL;
+DEFINE FIELD IF NOT EXISTS hash_bits ON striatum_meta TYPE option<int>;
+DEFINE FIELD IF NOT EXISTS total_updates ON striatum_meta TYPE option<int>;
+DEFINE FIELD IF NOT EXISTS shared_last_decay_at ON striatum_meta TYPE option<datetime>;
+DEFINE FIELD IF NOT EXISTS version ON striatum_meta TYPE option<int>;
+DEFINE FIELD IF NOT EXISTS updated_at ON striatum_meta TYPE option<datetime>;

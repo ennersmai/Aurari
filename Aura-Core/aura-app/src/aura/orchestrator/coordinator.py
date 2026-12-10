@@ -1843,6 +1843,8 @@ Constraints:
                 skill_name=ctx.skill_name,
                 history_summary=ctx.history_summary,
                 history_floor_messages=ctx.history_floor_messages,
+                route=ctx.route,
+                tier_profile=ctx.tier_profile,
             )
 
             round_span = turn_trace.begin(
@@ -2010,6 +2012,8 @@ Constraints:
                 skill_name=ctx.skill_name,
                 history_summary=ctx.history_summary,
                 history_floor_messages=ctx.history_floor_messages,
+                route=ctx.route,
+                tier_profile=ctx.tier_profile,
             )
 
             round_response = ""
