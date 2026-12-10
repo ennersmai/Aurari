@@ -6,6 +6,7 @@ Every query is parameterised; times come from the clock provider. No model call.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 from dataclasses import dataclass, field
@@ -44,6 +45,7 @@ class Card:
     last_applied_at: datetime | None = None
     refresh_proposed_at: datetime | None = None
     unused_listed_at: datetime | None = None
+    embedding: list[float] | None = None
 
     @property
     def presence_name(self) -> str:
@@ -52,6 +54,10 @@ class Card:
     @property
     def one_line(self) -> str:
         return " ".join((self.summary or "").split())[: settings.tool_one_line_max_chars]
+
+    def embed_text(self) -> str:
+        """What is embedded: title, summary and key rules (FU-14)."""
+        return "\n".join([self.title, self.summary, *self.key_rules]).strip()
 
     def body(self) -> str:
         """The full card text, cut to ``library_body_max_chars``."""
@@ -118,12 +124,31 @@ def _to_card(row: dict[str, Any]) -> Card:
         last_applied_at=row.get("last_applied_at"),
         refresh_proposed_at=row.get("refresh_proposed_at"),
         unused_listed_at=row.get("unused_listed_at"),
+        embedding=[float(x) for x in row["embedding"]] if row.get("embedding") else None,
     )
 
 
 class CardStore:
-    def __init__(self, db: Any = None) -> None:
+    def __init__(self, db: Any = None, embed: Any = None) -> None:
         self._db = db
+        self._embed = embed  # async text -> vector | None; default: the app's embeddings client
+
+    async def embed(self, text: str, timeout_ms: int | None = None) -> list[float] | None:
+        """One embeddings call (never a chat model). None when off, empty or on any failure."""
+        if not settings.library_semantic_enabled or not (text or "").strip():
+            return None
+        try:
+            fn = self._embed
+            if fn is None:
+                from aura.llm.embeddings import get_embeddings_client
+
+                fn = get_embeddings_client().embed
+            vec = await asyncio.wait_for(
+                fn(text), timeout=(timeout_ms or settings.library_embed_timeout_ms) / 1000)
+        except Exception as exc:  # noqa: BLE001 - a card without an embedding falls back to keywords
+            logger.warning("library: card embedding unavailable (%s)", exc)
+            return None
+        return [float(x) for x in vec] if vec else None
 
     @property
     def db(self) -> Any:
@@ -161,6 +186,9 @@ class CardStore:
             "review_by": review_by_for(tags, now),
             "confidence": min(1.0, max(0.0, float(confidence))),
         }
+        vec = await self.embed("\n".join([data["title"], data["summary"], *data["key_rules"]]))
+        if vec is not None:
+            data["embedding"] = vec
         existing = await self._by_key(key)
         if existing is None:
             data["applied_count"] = 0
@@ -168,12 +196,30 @@ class CardStore:
             rows = extract_rows(await self.db.query("CREATE $rid CONTENT $data", {"rid": rid, "data": data}))
         else:
             data["refresh_proposed_at"] = None
+            data.setdefault("embedding", None)  # never keep the vector of the old text
             data["unused_listed_at"] = None
             rows = extract_rows(
                 await self.db.query("UPDATE $rid MERGE $data RETURN AFTER",
                                     {"rid": to_record_id(existing.id), "data": data})
             )
         return _to_card(rows[0])
+
+    async def backfill_embeddings(self, cards: list[Card]) -> int:
+        """Embed and store up to ``library_embed_backfill_max`` cards that have no embedding
+        (the card objects are updated in place). Returns how many were stored."""
+        done = 0
+        for card in cards:
+            if done >= settings.library_embed_backfill_max or not settings.library_semantic_enabled:
+                break
+            if card.embedding is not None:
+                continue
+            vec = await self.embed(card.embed_text())
+            if vec is None:
+                break  # the client is down or off: do not retry every card
+            await self.db.query("UPDATE $rid SET embedding = $vec", {"rid": to_record_id(card.id), "vec": vec})
+            card.embedding = vec
+            done += 1
+        return done
 
     async def _by_key(self, key: str) -> Card | None:
         rows = extract_rows(await self.db.query(

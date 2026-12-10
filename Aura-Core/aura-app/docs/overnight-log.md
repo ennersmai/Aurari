@@ -3129,3 +3129,5 @@ TaskQueueService could not write to a database built from the real schema script
 - FU-12 one follow-up for missing review checklist answers: Sonnet. Passed review.
 - FU-13 subagent deny for every agent (and global), permission replies "once": Opus. Passed review.
 - Full suite: 2189 passed, 5 skipped; vitest 213 passed; frontend build ok.
+- FU-14 semantic matching for library cards (one message embedding per turn shared with skills): Sonnet. Passed review.
+- Final full suite: 2197 passed, 5 skipped. Phase 2 plan cards all built; remaining items are Mai's live checks (FOR_MAI Check list) and V5..V7 (parked until the avatar asset exists).

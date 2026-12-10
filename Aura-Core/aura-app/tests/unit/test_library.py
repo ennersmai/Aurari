@@ -551,3 +551,93 @@ async def test_dream_ablation_flag_off_and_engine_wiring(db, store, monkeypatch)
     engine.db = db
     monkeypatch.setattr(settings, "library_enabled", True)
     assert (await engine._library_review())["refresh_proposed"] == 1
+
+
+# ---------------------------------------------------------------- FU-14 semantic matching
+
+
+class AxisEmb:
+    """Fake embeddings: texts that mention 'sql' or 'query' point along axis 0, 'cactus' (checked first) along 1,
+    anything else along axis 2. Counts calls."""
+
+    def __init__(self):
+        self.calls: list[str] = []
+
+    async def embed(self, text: str):
+        self.calls.append(text)
+        low = text.lower()
+        if "cactus" in low:
+            return [0.0, 1.0, 0.0]
+        if "sql" in low or "database" in low:
+            return [1.0, 0.0, 0.0]
+        return [0.0, 0.0, 1.0]
+
+
+@pytest.fixture
+def emb(monkeypatch):
+    monkeypatch.setattr(settings, "library_semantic_enabled", True)
+    e = AxisEmb()
+    monkeypatch.setattr("aura.llm.embeddings.get_embeddings_client", lambda: e)
+    return e
+
+
+async def test_card_embedding_written_with_the_card(store, emb):
+    card = await store.save(**_SQL)
+    assert card.embedding == [1.0, 0.0, 0.0]
+    assert emb.calls == [f"{_SQL['title']}\n{_SQL['summary']}\n" + "\n".join(_SQL["key_rules"])]
+    refreshed = await store.save("Parameterised SQL", summary="Pass cactus values separately.", key_rules=["x"])
+    assert refreshed.embedding == [0.0, 1.0, 0.0]  # the vector follows the new text
+
+
+async def test_semantic_match_without_shared_words(store, emb):
+    await store.save(**_SQL)
+    await store.save("Watering plants", summary="Water the cactus rarely.", domain_tags=["garden"])
+    q = "lookup of a row in the database for the typed address"  # no keyword of the SQL card
+    assert await search(q, store) == []  # no embedding source: keywords only
+    hits = await search(q, store, embed=emb.embed)
+    assert [c.title for _, c in hits] == ["Parameterised SQL"]
+    (offer,) = await card_offers(q, "owner", store, embed=emb.embed)
+    assert offer.name == "card: Parameterised SQL" and offer.score >= settings.library_semantic_floor
+    # A vector the caller already has is reused: no second embedding call.
+    before = len(emb.calls)
+    (offer2,) = await card_offers(q, "owner", store, request_embedding=[1.0, 0.0, 0.0])
+    assert len(emb.calls) == before and offer2.name == offer.name
+
+
+async def test_unrelated_turns_surface_nothing_semantically(store, emb):
+    await store.save(**_SQL)
+    assert await card_offers("tell me a joke about cats", "owner", store, embed=emb.embed) == []
+
+
+async def test_keyword_hit_is_never_lost_to_the_blend(store, emb):
+    await store.save(**_SQL)
+    keyword_only = (await card_offers("sql parameters", "owner", store))[0].score
+    blended = (await card_offers("sql parameters", "owner", store, embed=emb.embed))[0].score
+    assert blended >= keyword_only
+
+
+async def test_cards_without_embedding_fall_back_and_are_backfilled(store, emb, monkeypatch):
+    monkeypatch.setattr(settings, "library_semantic_enabled", False)
+    card = await store.save(**_SQL)  # written while embeddings were off
+    assert card.embedding is None
+    monkeypatch.setattr(settings, "library_semantic_enabled", True)
+    q = "lookup of a row in the database for the typed address"
+    # Same query with the query vector given but the card unembedded: backfilled lazily.
+    hits = await search(q, store, query_embedding=[1.0, 0.0, 0.0])
+    assert [c.title for _, c in hits] == ["Parameterised SQL"]
+    assert (await store.get(card.id)).embedding == [1.0, 0.0, 0.0]
+    # Embedding failure: keyword fallback unchanged, nothing raised.
+    async def boom(text):
+        raise RuntimeError("down")
+    other = CardStore(store.db, embed=boom)
+    monkeypatch.setattr(settings, "library_semantic_enabled", False)
+    await other.save("Watering plants", summary="Water the cactus rarely.", domain_tags=["garden"])
+    monkeypatch.setattr(settings, "library_semantic_enabled", True)
+    assert (await other.get_by_title("Watering plants")).embedding is None
+    assert [c.title for _, c in await search("garden", other, embed=boom)] == ["Watering plants"]
+
+
+async def test_library_lookup_semantic(store, emb):
+    await store.save(**_SQL)
+    out = await library_lookup.run(_owner(query="lookup of a row in the database for the typed address"))
+    assert out["success"] and "Use bound parameters" in out["result"]

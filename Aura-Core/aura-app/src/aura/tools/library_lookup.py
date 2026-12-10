@@ -46,7 +46,9 @@ async def run(arguments: Dict[str, Any]) -> Dict[str, Any]:
     from aura.engines.library.search import search
 
     try:
-        hits = await search(query)
+        from aura.llm.embeddings import get_embeddings_client
+
+        hits = await search(query, embed=get_embeddings_client().embed)
     except Exception as exc:  # noqa: BLE001 - a store error is a failed call
         logger.warning("library_lookup failed: %s", exc)
         return _error("The library could not be read right now.")

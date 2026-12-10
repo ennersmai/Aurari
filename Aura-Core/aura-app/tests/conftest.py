@@ -217,6 +217,14 @@ def fake_db() -> FakeDatabaseClient:
 
 
 @pytest.fixture(autouse=True)
+def library_semantic_off(monkeypatch):
+    """FU-14: card embeddings call the local model; tests turn them on with a fake client."""
+    from aura.config import settings
+
+    monkeypatch.setattr(settings, "library_semantic_enabled", False)
+
+
+@pytest.fixture(autouse=True)
 def reset_singletons():
     """Reset global singletons between tests."""
     # Reset the fake DB

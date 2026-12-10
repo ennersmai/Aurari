@@ -298,6 +298,8 @@ DEFINE FIELD IF NOT EXISTS applied_count ON concept_card TYPE option<int>;
 DEFINE FIELD IF NOT EXISTS last_applied_at ON concept_card TYPE option<datetime>;
 DEFINE FIELD IF NOT EXISTS refresh_proposed_at ON concept_card TYPE option<datetime>;
 DEFINE FIELD IF NOT EXISTS unused_listed_at ON concept_card TYPE option<datetime>;
+-- FU-14: embedding of title + summary + key rules, written with the card (backfilled lazily).
+DEFINE FIELD IF NOT EXISTS embedding ON concept_card TYPE option<array<float>>;
 DEFINE INDEX IF NOT EXISTS concept_card_title ON concept_card FIELDS title_key UNIQUE;
 -- library_pending: a learn research running as a task graph on Titan, distilled when it finishes.
 DEFINE TABLE IF NOT EXISTS library_pending SCHEMAFULL;

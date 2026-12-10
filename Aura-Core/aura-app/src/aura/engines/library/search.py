@@ -9,10 +9,13 @@ card (name, one_line, tags); Striatum itself is not touched by P2-34.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Awaitable, Callable
+
+import numpy as np
 
 from aura.config import settings
 from aura.engines.library.store import CARD_PREFIX, ID_PREFIX, Card, CardStore
@@ -56,11 +59,75 @@ def score(query: str, card: Card) -> float:
     return total
 
 
-async def search(query: str, store: CardStore | None = None, limit: int | None = None) -> list[tuple[float, Card]]:
-    """Cards matching ``query``, best first (ties by title). Scores above 0 only."""
+def scaled(raw: float) -> float:
+    return min(1.0, raw / settings.library_presence_score_scale)
+
+
+def cosine(query: list[float] | None, card: Card) -> float | None:
+    """Cosine of the query and the card embedding; None when either is missing or sizes differ."""
+    if not query or not card.embedding or len(query) != len(card.embedding):
+        return None
+    q, v = np.asarray(query, dtype=float), np.asarray(card.embedding, dtype=float)
+    denom = float(np.linalg.norm(q) * np.linalg.norm(v))
+    return float(np.dot(q, v) / denom) if denom else None
+
+
+def blend(query: str, card: Card, query_embedding: list[float] | None = None) -> float:
+    """A card's score on the tools and skills scale (FU-14).
+
+    Keyword part: ``scaled(score)``. With a query and a card embedding the cosine counts when
+    it reaches ``library_semantic_floor``: ``semantic_weight x cosine + keyword_weight x
+    keyword`` (skill presence blends cosine and a second score the same way). The result is
+    never below the keyword part alone, so a card without an embedding (or a failed
+    embedding call) ranks exactly as before.
+    """
+    kw = scaled(score(query, card))
+    cos = cosine(query_embedding, card)
+    if cos is None or cos < settings.library_semantic_floor:
+        return kw
+    return max(kw, settings.library_semantic_weight * cos + settings.library_keyword_weight * kw)
+
+
+async def query_embedding_for(
+    text: str, embed: Callable[[str], Awaitable[Any]] | None
+) -> list[float] | None:
+    """One embeddings call for ``text`` with the skills' timeout; None on any failure or no ``embed``."""
+    if embed is None or not settings.library_semantic_enabled or not (text or "").strip():
+        return None
+    try:
+        vec = await asyncio.wait_for(embed(text), timeout=settings.skill_embed_timeout_ms / 1000)
+    except Exception as exc:  # noqa: BLE001 - keywords only
+        logger.warning("library: query embedding unavailable (%s)", exc)
+        return None
+    return list(vec) if vec else None
+
+
+async def search(
+    query: str,
+    store: CardStore | None = None,
+    limit: int | None = None,
+    *,
+    query_embedding: list[float] | None = None,
+    embed: Callable[[str], Awaitable[Any]] | None = None,
+) -> list[tuple[float, Card]]:
+    """Cards matching ``query``, best first (ties by title). Scores above 0 only; the score is
+    :func:`blend` (keyword score scaled to 0..1, plus the cosine when embeddings are available).
+
+    Embeddings are used only when ``query_embedding`` is given or ``embed`` is (one call);
+    cards without one are embedded and stored lazily (``library_embed_backfill_max`` per call).
+    Without either, this is the keyword match.
+    """
     store = store or CardStore()
     limit = settings.library_lookup_max_results if limit is None else limit
-    scored = [(score(query, c), c) for c in await store.list()]
+    cards = await store.list()
+    if not settings.library_semantic_enabled:
+        query_embedding = None  # off means keywords only, whatever the caller computed
+    elif query_embedding is not None or embed is not None:
+        if query_embedding is None:
+            query_embedding = await query_embedding_for(query, embed)
+        if query_embedding is not None:
+            await store.backfill_embeddings(cards)
+    scored = [(blend(query, c, query_embedding), c) for c in cards]
     kept = [(s, c) for s, c in scored if s > 0]
     kept.sort(key=lambda x: (-x[0], x[1].title))
     return kept[:limit]
@@ -87,25 +154,29 @@ async def card_descriptors(store: CardStore | None = None) -> list[CardDescripto
     return [descriptor(c) for c in await (store or CardStore()).list()]
 
 
-def scaled(raw: float) -> float:
-    return min(1.0, raw / settings.library_presence_score_scale)
-
-
-async def card_offers(request_text: str, requester_role: str, store: CardStore | None = None) -> list[Any]:
+async def card_offers(
+    request_text: str,
+    requester_role: str,
+    store: CardStore | None = None,
+    *,
+    request_embedding: list[float] | None = None,
+    embed: Callable[[str], Awaitable[Any]] | None = None,
+) -> list[Any]:
     """The turn's cards for the shared presence pool (SkillOffers), best score first.
 
     At most ``library_presence_max`` cards scoring at least ``library_presence_min_score``
-    (scaled to the tools and skills scale); the best ``library_presence_full_max`` carry
+    (the blend of keyword score and embedding similarity, FU-14, on the tools and skills scale); the best ``library_presence_full_max`` carry
     their body so they may be full, the rest are stubs. Owner only; empty when off.
     """
     from aura.executor.tool_presence import SkillOffer
 
     if not settings.library_enabled or requester_role != "owner" or settings.library_presence_max <= 0:
         return []
-    ranked = await search(request_text, store, limit=settings.library_presence_max * 3)
+    ranked = await search(
+        request_text, store, limit=settings.library_presence_max * 3,
+        query_embedding=request_embedding, embed=embed)
     offers: list[Any] = []
-    for raw, card in ranked:
-        s = scaled(raw)
+    for s, card in ranked:
         if s < settings.library_presence_min_score:
             continue
         if len(offers) >= settings.library_presence_max:

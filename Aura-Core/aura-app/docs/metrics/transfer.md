@@ -38,17 +38,24 @@ writes the naive code without the card, so the check is not trivially true.
 The 30 filler turns surfaced no card (no full card, no stub) and left every card at
 `applied_count` 0. After the day 60 turn each card has `applied_count` 1.
 
-## Finding: surfacing depends on shared vocabulary
+## Finding: keyword ranking depended on shared vocabulary; FU-14 fixes it
 
-Card ranking is keyword and tag matching (no embeddings). A first version of the AI-dev
-prompt, "Add a step that asks the model to pull the invoice total and due date out of an
-email.", did not surface the card: the only shared word was "model" (summary text, 1 point
-of a 4-point scale, below `library_presence_min_score` 0.3). The prompt that passes uses
-the domain words "LLM" and "extraction", which are the card's tags. A concept is therefore
-carried to a new situation only when the request shares domain words with the card's tags,
-title or text. Card tags that name the situations where the concept applies (database,
-query, token, extraction) matter more than the rule text. Semantic matching of cards
-would remove this limit; it is not in P2-34.
+With keyword and tag ranking only (P2-34), the original AI-dev prompt, "Add a step that
+asks the model to pull the invoice total and due date out of an email.", did not surface
+the card: the only shared word was "model" (summary text, 1 point, scaled 0.25, below
+`library_presence_min_score` 0.3). The scenario had been reworded to "LLM extraction" (the
+card's tags) to pass. A concept was carried to a new situation only when the request
+shared domain words with the card.
+
+FU-14 adds semantic matching: a card is embedded (title, summary, key rules) when it is
+written, and the turn message embedding (the one the skills use) is compared with it. The
+card score is `max(keyword, semantic_weight x cosine + keyword_weight x keyword)` when the
+cosine reaches `library_semantic_floor`. The test now uses the original wording and it
+surfaces the card through the embedding, while the keyword-only fallback test (embeddings
+off) shows it still does not surface that way. The test embeddings are a fake with one axis
+per concept, so it proves the wiring and the blend, not the quality of the real embedding
+model on these texts; the cosine floor (0.55) and weights should be checked on real
+embeddings.
 
 ## Live result (applying)
 

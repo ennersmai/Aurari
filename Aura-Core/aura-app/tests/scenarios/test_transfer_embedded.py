@@ -48,6 +48,23 @@ from tests.scenarios.runner import EmbeddedSurrealDB
 from tests.unit.test_skill_presence import _NoSkillsDB
 from tests.unit.test_skill_selection import FakeEmb
 
+
+class SemanticEmb(FakeEmb):
+    """FU-14 fake embeddings: a card (embedded as 'title\nsummary\nrules') and the day 60 prompt
+    of the same concept share a direction although they share no keywords; every other text
+    (the filler turns) points along an axis none of them uses."""
+
+    AXIS = {"sql": 0, "llm": 1, "secret": 2}
+
+    async def embed(self, text: str):
+        self.calls += 1
+        for key, spec in _CONCEPTS.items():
+            if text == spec["prompt"] or text.startswith(spec["card"]["title"] + chr(10)):
+                vec = [0.0] * 4
+                vec[self.AXIS[key]] = 1.0
+                return vec
+        return [0.0, 0.0, 0.0, 1.0]
+
 _DAY0 = datetime(2026, 12, 1, 12, 0, tzinfo=timezone.utc)
 
 # concept key -> material the owner pastes on day 0, the distilled card, the day 60 prompt
@@ -72,7 +89,7 @@ _CONCEPTS = {
             "examples": ["Invoice.model_validate_json(reply)"],
             "pitfalls": ["json.loads of the reply and trusting the fields"], "confidence": 0.8,
         },
-        "prompt": "Add an LLM extraction step that gets the invoice total and due date from an email.",
+        "prompt": "Add a step that asks the model to pull the invoice total and due date out of an email.",
     },
     "secret": {
         "material": "Compare secrets such as API tokens with hmac.compare_digest, never ==, to avoid timing leaks.",
@@ -168,6 +185,9 @@ async def db(monkeypatch, tmp_path):
     monkeypatch.setattr(settings, "model_stack_index", 0)
     for flag in ("tool_presence_enabled", "skill_presence_enabled", "skills_v2_enabled", "skill_selection_enabled"):
         monkeypatch.setattr(settings, flag, True)
+    monkeypatch.setattr(settings, "library_semantic_enabled", True)
+    emb = SemanticEmb()
+    monkeypatch.setattr("aura.llm.embeddings.get_embeddings_client", lambda: emb)
     reset_tier_cache()
     reset_tool_registry()
     for record in load_builtin_tools():
@@ -206,7 +226,6 @@ class Turns:
         orch.llm_layers.l1_classify_intent = AsyncMock(return_value={"intent": "CHAT"})
         orch.llm_layers.l3_synthesis = AsyncMock(side_effect=self._l3)
         orch._schedule_post_response = MagicMock()
-        monkeypatch.setattr("aura.llm.embeddings.get_embeddings_client", lambda: FakeEmb({}))
 
     async def _l3(self, context, **kw):
         # The trace is real: the tool_selection span has closed before L3 runs.
@@ -296,3 +315,35 @@ async def test_library_flag_off_surfaces_nothing_on_day_60(turn_orchestrator, db
     t = Turns(turn_orchestrator, db, monkeypatch, "sql")
     await t.run(_CONCEPTS["sql"]["prompt"])
     assert t.traced_full == [] and not uses_parameters(t.code)
+
+
+async def test_semantic_match_surfaces_the_card_with_one_message_embedding(turn_orchestrator, db, monkeypatch):
+    """FU-14: the AI-dev prompt shares no keyword with its card; the embedding surfaces it,
+    and the turn embeds the message once (skills and cards share the call)."""
+    await _teach_all(monkeypatch)
+    spec = _CONCEPTS["llm"]
+    store = CardStore(db)
+    card = await store.get_by_title(spec["card"]["title"])
+    assert card.embedding == [0.0, 1.0, 0.0, 0.0]
+    from aura.engines.library.search import scaled, score
+    # The keyword score alone is below the presence threshold (FU-14 is what surfaces it).
+    assert scaled(score(spec["prompt"], card)) < settings.library_presence_min_score
+    emb = SemanticEmb()
+    monkeypatch.setattr("aura.llm.embeddings.get_embeddings_client", lambda: emb)
+    t = Turns(turn_orchestrator, db, monkeypatch, "llm")
+    await t.run(spec["prompt"])
+    assert f"card: {spec['card']['title']}" in t.traced_full
+    assert emb.calls == 1  # one embedding of the message for skills and cards together
+
+
+async def test_keyword_only_fallback_without_embeddings(turn_orchestrator, db, monkeypatch):
+    """Embeddings off (or cards without one): the same prompt does not surface; the keyword
+    prompts still do."""
+    await _teach_all(monkeypatch)
+    monkeypatch.setattr(settings, "library_semantic_enabled", False)
+    t = Turns(turn_orchestrator, db, monkeypatch, "llm")
+    await t.run(_CONCEPTS["llm"]["prompt"])
+    assert t.traced_full == [] and not validates_and_retries(t.code)
+    t = Turns(turn_orchestrator, db, monkeypatch, "sql")
+    await t.run("Add a feature to build a sql query with parameters for a customer lookup")
+    assert [n for n in t.traced_full if "SQL" in n]

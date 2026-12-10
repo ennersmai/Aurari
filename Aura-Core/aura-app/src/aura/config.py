@@ -1589,6 +1589,44 @@ class Settings(BaseSettings):
         validation_alias="AURA_LIBRARY_PRESENCE_MIN_SCORE",
         description="P2-34: lowest scaled score at which a card is offered in the presence pool.",
     )
+    library_semantic_enabled: bool = Field(
+        default=True,
+        validation_alias="AURA_LIBRARY_SEMANTIC_ENABLED",
+        description="FU-14: embed cards when written and rank them by embedding similarity as well as keywords. Off means keywords only and no embedding call.",
+    )
+    library_semantic_floor: float = Field(
+        default=0.55,
+        ge=0.0,
+        le=1.0,
+        validation_alias="AURA_LIBRARY_SEMANTIC_FLOOR",
+        description="FU-14: lowest cosine of the turn message and a card (title + summary + key rules) that counts; below it the semantic part is 0.",
+    )
+    library_semantic_weight: float = Field(
+        default=1.0,
+        ge=0.0,
+        le=2.0,
+        validation_alias="AURA_LIBRARY_SEMANTIC_WEIGHT",
+        description="FU-14: weight of the cosine in a card's score (skill presence uses the cosine at weight 1).",
+    )
+    library_keyword_weight: float = Field(
+        default=0.5,
+        ge=0.0,
+        le=2.0,
+        validation_alias="AURA_LIBRARY_KEYWORD_WEIGHT",
+        description="FU-14: weight of the scaled keyword score added to the cosine. A card's score is never lower than its keyword score alone.",
+    )
+    library_embed_timeout_ms: int = Field(
+        default=5000,
+        ge=100,
+        validation_alias="AURA_LIBRARY_EMBED_TIMEOUT_MS",
+        description="FU-14: timeout of the embedding call when a card is written or backfilled (the turn message uses skill_embed_timeout_ms).",
+    )
+    library_embed_backfill_max: int = Field(
+        default=5,
+        ge=0,
+        validation_alias="AURA_LIBRARY_EMBED_BACKFILL_MAX",
+        description="FU-14: most cards without an embedding that one search embeds and stores (lazy backfill).",
+    )
     library_body_max_chars: int = Field(
         default=2400,
         ge=200,

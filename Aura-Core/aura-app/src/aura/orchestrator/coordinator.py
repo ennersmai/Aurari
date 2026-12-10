@@ -908,7 +908,7 @@ Constraints:
         try:
             import random
 
-            from aura.engines.learning.skill_index import presence_offers
+            from aura.engines.learning.skill_index import presence_offers, selection_enabled as skill_selection_on
             from aura.engines.learning.skill_store import SkillStore
             from aura.executor.tool_executor import call_refusal
             from aura.llm.embeddings import get_embeddings_client
@@ -918,13 +918,22 @@ Constraints:
             def tool_allowed(name: str) -> bool:
                 return call_refusal(name, requester_role=requester_role, session=session) is None
 
+            # One embeddings call for the message, shared by skills and library cards (FU-14).
+            embed = get_embeddings_client().embed
+            from aura.engines.learning.skill_index import _request_embedding
+
+            request_embedding = None
+            if requester_role == "owner" and (
+                skill_selection_on() or (settings.library_enabled and settings.library_semantic_enabled)
+            ):
+                request_embedding = await _request_embedding(user_input, embed)
             offers = await presence_offers(
                 SkillStore(self.db),
                 user_input,
                 requester_role,
                 random.Random(),
                 tool_allowed=tool_allowed,
-                embed=get_embeddings_client().embed,
+                request_embedding=request_embedding,
             )
             if settings.library_enabled:
                 # P2-34: library cards share the pool like skills (keyword match, no model call).
@@ -932,7 +941,8 @@ Constraints:
                 from aura.engines.library.store import CardStore
 
                 offers = sorted(
-                    [*offers, *await library_card_offers(user_input, requester_role, CardStore(self.db))],
+                    [*offers, *await library_card_offers(
+                        user_input, requester_role, CardStore(self.db), request_embedding=request_embedding)],
                     key=lambda o: (-o.score, o.name),
                 )
             return offers
