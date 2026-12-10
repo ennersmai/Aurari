@@ -305,6 +305,8 @@ def records_from_skill_rows(rows: list[dict]) -> list[ToolRecord]:
             continue
 
         health = ToolHealth()
+        one_line = ""
+        tags: list[str] = []
         if skill_type == "mcp_tool":
             transport: Transport = "mcp"
             # Do not guess MCP risk from risk_level; MCP tools are `execute`
@@ -318,6 +320,10 @@ def records_from_skill_rows(rows: list[dict]) -> list[ToolRecord]:
                 last_error = execution_config.get("last_error")
                 if last_error:
                     health.error = str(last_error)
+                server = execution_config.get("server")
+                if server:
+                    tags = ["execute", "mcp", mcp_server_tag(str(server))]
+            one_line = mcp_one_line(definition.get("description", ""))
         else:
             transport = "builtin"
             risk = BUILTIN_RISK.get(name, "execute")
@@ -332,6 +338,50 @@ def records_from_skill_rows(rows: list[dict]) -> list[ToolRecord]:
                 health=health,
                 source=str(row.get("id") or ""),
                 description_embedding=row.get("description_embedding"),
+                one_line=one_line,
+                tags=tags,
+            )
+        )
+    return records
+
+
+def mcp_server_tag(server: str) -> str:
+    return f"mcp:{server}"
+
+
+def mcp_one_line(description: str) -> str:
+    """One line of an MCP tool description, trimmed to ``tool_one_line_max_chars`` (P2-21)."""
+    limit = settings.tool_one_line_max_chars
+    text = " ".join((description or "").split())
+    if len(text) > limit:
+        text = text[: limit - 3].rstrip() + "..."
+    return text
+
+
+def records_from_mcp_tools(server: str, tools: list[dict], *, online: bool = True) -> list[ToolRecord]:
+    """ToolRecords for the tools one MCP server lists (P2-21).
+
+    Risk is ``execute``, the most restrictive level: an MCP tool is arbitrary code
+    on a server Aura does not control, and a builtin of the same kind (terminal,
+    execute_code) is ``execute``. The same role, tier and session gates and the
+    executor's policy apply, by name, as for builtins. Tags: ``mcp:<server>``.
+    """
+    records: list[ToolRecord] = []
+    for tool in tools:
+        name = tool.get("name") if isinstance(tool, dict) else None
+        if not name:
+            continue
+        records.append(
+            ToolRecord(
+                name=name,
+                description=tool.get("description", "") or "",
+                input_schema=sanitize_schema(_schema_from_definition(tool)),
+                transport="mcp",
+                risk="execute",
+                source=f"mcp:{server}",
+                health=ToolHealth(status="online" if online else "offline"),
+                one_line=mcp_one_line(tool.get("description", "")),
+                tags=["execute", "mcp", mcp_server_tag(server)],
             )
         )
     return records
@@ -394,6 +444,42 @@ class ToolRegistry:
         if success:
             record.stats.successes += 1
         record.stats.latencies_ms.append(latency_ms)
+
+    def register_mcp_server(self, server: str, tools: list[dict]) -> list[str]:
+        """Register the tools of an online MCP server (P2-21); returns the names added.
+
+        A no-op with ``tool_presence_enabled`` off, so MCP offering is as before.
+        A tool whose name is already a builtin (or another transport) is skipped:
+        an MCP server never replaces a builtin. Tools of this server that it no
+        longer lists are marked offline.
+        """
+        if not settings.tool_presence_enabled:
+            return []
+        added: list[str] = []
+        listed: set[str] = set()
+        for record in records_from_mcp_tools(server, tools, online=True):
+            existing = self._records.get(record.name)
+            if existing is not None and mcp_server_tag(server) not in existing.tags:
+                logger.warning("MCP tool %r of %r skipped: name already registered", record.name, server)
+                continue
+            record.health.last_check = get_clock().now()
+            self.register(record)
+            listed.add(record.name)
+            added.append(record.name)
+        for name in self.server_tool_names(server) - listed:
+            self.set_health(name, "offline", "no longer listed by the server")
+        return added
+
+    def server_tool_names(self, server: str) -> set[str]:
+        tag = mcp_server_tag(server)
+        return {n for n, r in self._records.items() if r.transport == "mcp" and tag in r.tags}
+
+    def set_server_offline(self, server: str, error: str | None = None) -> list[str]:
+        """Mark every tool of an MCP server offline (absent from offers, never an error)."""
+        names = sorted(self.server_tool_names(server))
+        for name in names:
+            self.set_health(name, "offline", error)
+        return names
 
     def set_health(self, name: str, status: Literal["online", "offline", "unknown"], error: str | None = None) -> None:
         """Update a record's health, stamping last_check from the clock provider."""

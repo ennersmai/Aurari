@@ -29,7 +29,7 @@ from aura.db.query_utils import to_record_id
 from aura.engines.memory.v2.identity import visible_in_venue
 from aura.models.memory import Memory
 
-from .assembly import assemble, normalise_text
+from .assembly import assemble, estimate_tokens, normalise_text
 from .channels import (
     dense_channel,
     fact_dense_channel,
@@ -50,6 +50,7 @@ from .models import (
     ContextPacket,
     RecallRequest,
     RecallTrace,
+    TraceItem,
 )
 from .query import build_queries
 from .rerank import RerankCandidate, rerank
@@ -138,6 +139,8 @@ class RecallEngine:
 
         candidates: list[Candidate] = []
         channel_errors: dict[str, str] = {}
+        # P2-40: memories dropped because their source episode is in the history.
+        in_history: list[TraceItem] = []
 
         renderers: dict[BlockKind, Any] = {}
 
@@ -195,7 +198,7 @@ class RecallEngine:
                     memory_renderer,
                     cluster_data,
                     memory_abstain,
-                ) = await self._build_memories(request, channel_errors)
+                ) = await self._build_memories(request, channel_errors, in_history)
                 candidates.extend(memory_candidates)
                 if memory_renderer is not None:
                     renderers["memories"] = memory_renderer
@@ -259,6 +262,8 @@ class RecallEngine:
             dedup=settings.recall_dedup_enabled,
             budget=settings.recall_budget_enabled,
         )
+        if in_history:
+            trace_items = list(trace_items) + in_history
 
         stable_blocks: list[Block] = []
         dynamic_blocks: list[Block] = []
@@ -456,6 +461,7 @@ class RecallEngine:
         self,
         request: RecallRequest,
         channel_errors: dict[str, str] | None = None,
+        in_history: list[TraceItem] | None = None,
     ) -> tuple[list[Candidate], Any, dict[str, dict], bool]:
         """Memories channel.
 
@@ -481,7 +487,7 @@ class RecallEngine:
         memory_manager = await self._get_memory_manager()
 
         if settings.recall_channels_enabled and settings.memory_v2_recall_enabled:
-            return await self._build_fact_memories(request, channel_errors)
+            return await self._build_fact_memories(request, channel_errors, in_history)
 
         if settings.recall_channels_enabled:
             queries = build_queries(request.user_input, request.recent_turns)
@@ -634,6 +640,7 @@ class RecallEngine:
         self,
         request: RecallRequest,
         channel_errors: dict[str, str] | None = None,
+        in_history: list[TraceItem] | None = None,
     ) -> tuple[list[Candidate], Any, dict[str, dict], bool]:
         """Memories block over memory v2 facts (W3-17).
 
@@ -654,6 +661,10 @@ class RecallEngine:
 
         When ``recall_graph_channel_enabled`` is on, the graph channel runs after
         the channels above, seeded by their hits, and is fused as channel "graph".
+
+        With ``request.history_user_texts`` (P2-40), a fact derived from an
+        episode whose user text is one of those messages is dropped before
+        assembly and recorded in ``in_history`` with fate ``in_history``.
         """
         memory_manager = await self._get_memory_manager()
         queries = build_queries(request.user_input, request.recent_turns)
@@ -775,6 +786,13 @@ class RecallEngine:
         )
         rows_by_id = {str(row["id"]): row for row in (rows or [])}
 
+        if request.history_user_texts:
+            fused = await self._drop_in_history(
+                memory_manager.db, request.history_user_texts, fused, rows_by_id, in_history
+            )
+            if not fused:
+                return [], None, {}, False
+
         if rerank_on:
             state = request.emotional_state
             hits_by_id = {hit.memory_id: hit for hit in fused}
@@ -869,6 +887,39 @@ class RecallEngine:
             return "\n".join(lines)
 
         return candidates, _renderer, {}, False
+
+    @staticmethod
+    async def _drop_in_history(
+        db: Any,
+        history_texts: list[str],
+        fused: list[Any],
+        rows_by_id: dict[str, Any],
+        in_history: list[TraceItem] | None,
+    ) -> list[Any]:
+        """Hits whose fact is not derived from an episode already in the history (P2-40)."""
+        texts = {normalise_text(t) for t in history_texts if t}
+        ids = [to_record_id(k.replace("⟨", "").replace("⟩", "")) for k in rows_by_id]
+        rows = await db.query(
+            "SELECT id, ->derived_from->episode.user_text AS episode_texts FROM fact WHERE id IN $ids",
+            {"ids": ids},
+        )
+        sources = {
+            str(r["id"]): [normalise_text(t) for t in (r.get("episode_texts") or []) if isinstance(t, str)]
+            for r in (rows or []) if isinstance(r, dict)
+        }
+        kept: list[Any] = []
+        for rank, hit in enumerate(fused):
+            if any(t in texts for t in sources.get(hit.memory_id, [])):
+                if in_history is not None:
+                    content = (rows_by_id.get(hit.memory_id) or {}).get("content", "") or ""
+                    in_history.append(TraceItem(
+                        block="memories", key=hit.memory_id, source="recall.facts", rank=rank,
+                        tokens=estimate_tokens(content), fate="in_history",
+                        channel_ranks=dict(hit.channel_ranks), fused_score=hit.score,
+                    ))
+                continue
+            kept.append(hit)
+        return kept
 
     async def _theme_candidates(
         self,

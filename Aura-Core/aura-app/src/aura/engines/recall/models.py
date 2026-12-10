@@ -70,6 +70,10 @@ class RecallRequest:
     # B5-04: pending agenda items offered for this owner turn, as (id, text).
     # Empty unless the offer flags are on and the speaker is the owner.
     working_set: list[tuple[str, str]] = field(default_factory=list)
+    # P2-40: texts of the user messages already in the prompt's verbatim history.
+    # A fact whose source episode has one of these texts is dropped before
+    # assembly (the history already says it). Empty means no dedup.
+    history_user_texts: list[str] = field(default_factory=list)
 
 
 # ---------------------------------------------------------------------------
@@ -107,7 +111,8 @@ class TraceItem:
     source: str
     rank: int
     tokens: int
-    fate: Literal["kept", "duplicate", "over_budget"]
+    # "in_history" (P2-40): dropped before assembly, its source episode is in the history.
+    fate: Literal["kept", "duplicate", "over_budget", "in_history"]
     duplicate_of: str | None = None
     channel_ranks: dict[str, int] | None = None
     fused_score: float | None = None

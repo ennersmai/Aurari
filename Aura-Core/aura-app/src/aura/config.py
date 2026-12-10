@@ -2819,6 +2819,87 @@ class Settings(BaseSettings):
         description="Newest history messages the budget never drops (P2-18).",
     )
 
+    # P2-40: one token budget per turn, split between history and memory (plan 15.1).
+    context_budget_enabled: bool = Field(
+        default=False,
+        validation_alias="AURA_CONTEXT_BUDGET_ENABLED",
+        description="P2-40: split the tier's context_budget_tokens per turn between verbatim "
+                    "history (floor of history_floor_exchanges, then newest first) and recall, from "
+                    "continuity and reach_back signals; unused recall tokens flow to history; recall "
+                    "items whose source episode is in the history are dropped; older messages that do "
+                    "not fit are replaced by one rolling summary (updated by L5 after the reply). "
+                    "Off means today's history and recall, unchanged.",
+    )
+    context_memory_share_base: float = Field(
+        default=0.40, ge=0.0, le=1.0, validation_alias="AURA_CONTEXT_MEMORY_SHARE_BASE",
+        description="Memory share before signals: base + reach*w_reach - continuity*w_cont (P2-40).",
+    )
+    context_memory_share_reach_weight: float = Field(
+        default=0.30, ge=0.0, le=1.0, validation_alias="AURA_CONTEXT_MEMORY_SHARE_REACH_WEIGHT",
+        description="How much reach_back raises the memory share (P2-40).",
+    )
+    context_memory_share_continuity_weight: float = Field(
+        default=0.30, ge=0.0, le=1.0, validation_alias="AURA_CONTEXT_MEMORY_SHARE_CONTINUITY_WEIGHT",
+        description="How much continuity lowers the memory share (P2-40).",
+    )
+    context_memory_share_min: float = Field(
+        default=0.15, ge=0.0, le=1.0, validation_alias="AURA_CONTEXT_MEMORY_SHARE_MIN",
+        description="Lowest memory share of the flexible budget (P2-40).",
+    )
+    context_memory_share_max: float = Field(
+        default=0.75, ge=0.0, le=1.0, validation_alias="AURA_CONTEXT_MEMORY_SHARE_MAX",
+        description="Highest memory share of the flexible budget (P2-40).",
+    )
+    context_message_max_tokens: int = Field(
+        default=1500, ge=50, validation_alias="AURA_CONTEXT_MESSAGE_MAX_TOKENS",
+        description="A history message longer than this is truncated with a marker, so the floor "
+                    "is kept even when one message is huge (P2-40).",
+    )
+    context_continuity_window_messages: int = Field(
+        default=6, ge=1, validation_alias="AURA_CONTEXT_CONTINUITY_WINDOW_MESSAGES",
+        description="Newest history messages continuity compares the message with (P2-40).",
+    )
+    context_short_reply_max_words: int = Field(
+        default=4, ge=0, validation_alias="AURA_CONTEXT_SHORT_REPLY_MAX_WORDS",
+        description="A message of at most this many words that names nothing new is a short "
+                    "reply ('yes do it', 'why?') and scores high continuity (P2-40).",
+    )
+    context_short_reply_continuity: float = Field(
+        default=0.9, ge=0.0, le=1.0, validation_alias="AURA_CONTEXT_SHORT_REPLY_CONTINUITY",
+        description="Continuity of a short reply after a non-empty history (P2-40).",
+    )
+    context_reach_time_weight: float = Field(
+        default=0.5, ge=0.0, le=1.0, validation_alias="AURA_CONTEXT_REACH_TIME_WEIGHT",
+        description="reach_back added by a time expression that ends before the conversation "
+                    "started (P2-40).",
+    )
+    context_reach_entity_weight: float = Field(
+        default=0.3, ge=0.0, le=1.0, validation_alias="AURA_CONTEXT_REACH_ENTITY_WEIGHT",
+        description="reach_back added, times the share of the message's entities absent from "
+                    "the visible history (P2-40).",
+    )
+    context_reach_phrase_weight: float = Field(
+        default=0.4, ge=0.0, le=1.0, validation_alias="AURA_CONTEXT_REACH_PHRASE_WEIGHT",
+        description="reach_back added by phrases such as 'last time', 'remember', 'you said' (P2-40).",
+    )
+    context_reach_teach_weight: float = Field(
+        default=0.3, ge=0.0, le=1.0, validation_alias="AURA_CONTEXT_REACH_TEACH_WEIGHT",
+        description="reach_back added when the L1 route is teach (P2-40).",
+    )
+    context_summary_max_tokens: int = Field(
+        default=400, ge=50, validation_alias="AURA_CONTEXT_SUMMARY_MAX_TOKENS",
+        description="Longest rolling conversation summary, in estimated tokens (P2-40).",
+    )
+    context_summary_input_max_tokens: int = Field(
+        default=6000, ge=200, validation_alias="AURA_CONTEXT_SUMMARY_INPUT_MAX_TOKENS",
+        description="Most new message tokens one summary update folds in; the rest is folded on "
+                    "later turns, oldest first (P2-40).",
+    )
+    context_summary_temperature: float = Field(
+        default=0.2, ge=0.0, le=2.0, validation_alias="AURA_CONTEXT_SUMMARY_TEMPERATURE",
+        description="Temperature of the L5 summary call (P2-40).",
+    )
+
     # =========================================================================
     # Utility Helper
     # =========================================================================

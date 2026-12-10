@@ -62,6 +62,12 @@ def _note_prompt_blocks(
         logger.debug("prompt block count failed: %s", exc)
 
 
+def _history_floor(context: Any) -> int | None:
+    """The P2-40 history floor of ``context`` (messages), None when not budgeted."""
+    floor = getattr(context, "history_floor_messages", None)
+    return floor if isinstance(floor, int) and not isinstance(floor, bool) else None
+
+
 class SynthesisContext:
     """Context for L3 synthesis layer."""
 
@@ -86,6 +92,8 @@ class SynthesisContext:
         skill_body: str | None = None,
         skill_name: str | None = None,
         tool_stubs: list[str] | None = None,
+        history_summary: str | None = None,
+        history_floor_messages: int | None = None,
     ):
         """Initialize synthesis context."""
         self.user_input = user_input
@@ -110,6 +118,12 @@ class SynthesisContext:
         self.skill_name = skill_name
         # P2-19: one line per stub tool (``name: what it does [note]``); None with presence off.
         self.tool_stubs = tool_stubs
+        # P2-40: the rolling summary of older messages (None unless they did not fit)
+        # and the history floor in messages. A floor means the coordinator already
+        # budgeted the history: no message-count pruning here, and no trimming
+        # (P2-18 budget, VRAM safeguard) below the floor. None with the flag off.
+        self.history_summary = history_summary
+        self.history_floor_messages = history_floor_messages
 
 
 L1_ROUTES = ("chat", "tool", "think", "task", "teach")
@@ -276,6 +290,7 @@ class LLMLayers:
         self,
         history: list[dict],
         system_prompt: str = "",
+        min_keep: int = 0,
     ) -> list[dict]:
         """Truncate conversation history to fit within ``inference_context_length``.
 
@@ -296,7 +311,7 @@ class LLMLayers:
         used = 0
         for msg in reversed(history):
             tok = max(1, len(msg.get("content", "")) // 4)
-            if used + tok > available:
+            if used + tok > available and len(result) >= min_keep:
                 break
             result.insert(0, msg)
             used += tok
@@ -1604,7 +1619,17 @@ DO NOT provide a conversational response when a tool call is required. ONLY outp
 """
         if marks is not None:
             marks.append(("rules", len(prompt)))
-        
+
+        # P2-40: the rolling summary of older messages, right before the verbatim history.
+        history_summary = getattr(context, "history_summary", None)
+        if isinstance(history_summary, str) and history_summary:
+            prompt += (
+                "\n<conversation_summary>\nEarlier in this conversation (older messages, "
+                f"summarised):\n{history_summary}\n</conversation_summary>\n"
+            )
+            if marks is not None:
+                marks.append(("history_summary", len(prompt)))
+
         return prompt
 
     # -- P2-18: cache order, cache hints, plan 7.1 budgets ----------------------
@@ -1668,6 +1693,12 @@ DO NOT provide a conversational response when a tool call is required. ONLY outp
         beyond the profile's ``stub_tools_max``. Stubs beyond that limit also go
         while tool definitions exceed ``prompt_budget_tools_tokens``. What was
         dropped is recorded on the turn trace. Returns ``(messages, stable_chars)``.
+
+        P2-40: with a budgeted history (``history_floor_messages`` set) this is the
+        last safety net after the coordinator's split. The floor here becomes
+        ``max(prompt_budget_history_floor_messages, history_floor_messages)``, the
+        VRAM truncation keeps it too, and the rolling summary is dropped after the
+        history above the floor and before any recall item.
         """
         ctx = copy.copy(context)
         time_str = self._clock_time_str()
@@ -1710,8 +1741,16 @@ DO NOT provide a conversational response when a tool call is required. ONLY outp
             return True
 
         system_prompt, stable_chars, marks = build()
-        kept = self._truncate_history_to_context(history, system_prompt)
+        # P2-40: a budgeted history keeps its floor here too, and the summary
+        # goes after the history above the floor, before any recall item.
+        context_floor = _history_floor(context)
+        budgeted = context_floor is not None
+        kept = self._truncate_history_to_context(
+            history, system_prompt, min_keep=context_floor if budgeted else 0,
+        )
         floor = settings.prompt_budget_history_floor_messages
+        if budgeted:
+            floor = max(floor, context_floor)
 
         def total_tokens() -> int:
             hist = sum(
@@ -1726,7 +1765,10 @@ DO NOT provide a conversational response when a tool call is required. ONLY outp
                 kept = kept[1:]
                 dropped["history"] += 1
                 continue
-            if prompt_cache.count_items(memories):
+            if budgeted and getattr(ctx, "history_summary", None):
+                ctx.history_summary = None
+                dropped["summary"] = 1
+            elif prompt_cache.count_items(memories):
                 memories, _ = prompt_cache.drop_last_item(memories)
                 dropped["recall"] += 1
             elif not drop_stub():
@@ -1751,6 +1793,7 @@ DO NOT provide a conversational response when a tool call is required. ONLY outp
                 "dropped_history": dropped["history"],
                 "dropped_recall": dropped["recall"],
                 "dropped_stubs": dropped["stubs"],
+                **({"dropped_summary": dropped.get("summary", 0)} if budgeted else {}),
             })
         return messages, stable_chars
 
@@ -1820,12 +1863,17 @@ DO NOT provide a conversational response when a tool call is required. ONLY outp
         # Pass the pre-formatted XML block (string) — not a list of Memory objects
         # P2-18: cache order, cache hints and the 7.1 budgets (flag off: today's prompt).
         cache_kwargs: dict = {}
+        # P2-40: a budgeted history (floor set) is used as given, never pruned by count.
+        history_floor = _history_floor(context)
+        if history_floor is not None:
+            pruned_history = context.conversation_history
+        else:
+            pruned_history = self._prune_conversation_history(
+                context.conversation_history, max_messages=max_history_messages,
+            )
         if settings.prompt_cache_order_enabled:
             messages, stable_chars = self._compose_l3_cached(
-                context, memory_xml, native_tools, tools,
-                self._prune_conversation_history(
-                    context.conversation_history, max_messages=max_history_messages,
-                ),
+                context, memory_xml, native_tools, tools, pruned_history,
             )
             cache_kwargs = self._cache_kwargs(settings.active_l3_model, stable_chars)
         else:
@@ -1841,13 +1889,11 @@ DO NOT provide a conversational response when a tool call is required. ONLY outp
             # Build message history
             messages = [{"role": "system", "content": system_prompt}]
 
-            # Apply both turn-count pruning (existing) and token-budget truncation (cockpit safeguard)
-            pruned_history = self._prune_conversation_history(
-                context.conversation_history,
-                max_messages=max_history_messages,
-            )
+            # Turn-count pruning (above) and token-budget truncation (cockpit safeguard).
             # _truncate_history_to_context enforces inference_context_length (3090 VRAM safeguard)
-            context_trimmed = self._truncate_history_to_context(pruned_history, system_prompt)
+            context_trimmed = self._truncate_history_to_context(
+                pruned_history, system_prompt, min_keep=history_floor or 0,
+            )
             messages.extend(context_trimmed)
 
             # Add current input
@@ -2094,9 +2140,15 @@ If you include any text before or after the JSON, the system will fail."""
         # Full rich context (same as standard L3)
         # P2-18: cache order, cache hints and the 7.1 budgets (flag off: today's prompt).
         cache_kwargs: dict = {}
+        # P2-40: a budgeted history (floor set) is used as given, not cut to 10 messages.
+        history_floor = _history_floor(context)
+        stream_history = (
+            context.conversation_history if history_floor is not None
+            else context.conversation_history[-10:]
+        )
         if settings.prompt_cache_order_enabled:
             messages, stable_chars = self._compose_l3_cached(
-                context, memory_xml, native_tools, tools, context.conversation_history[-10:],
+                context, memory_xml, native_tools, tools, stream_history,
             )
             cache_kwargs = self._cache_kwargs(settings.active_l3_model, stable_chars)
         else:
@@ -2106,7 +2158,7 @@ If you include any text before or after the JSON, the system will fail."""
             messages = [{"role": "system", "content": system_prompt}]
             # Apply context length truncation (3090 VRAM safeguard — inference cockpit slider)
             context_trimmed = self._truncate_history_to_context(
-                context.conversation_history[-10:], system_prompt
+                stream_history, system_prompt, min_keep=history_floor or 0,
             )
             messages.extend(context_trimmed)
             messages.append({"role": "user", "content": context.user_input})

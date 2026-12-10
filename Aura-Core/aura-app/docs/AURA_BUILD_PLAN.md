@@ -3423,3 +3423,12 @@ Every item in wave 5 ships behind a flag with an ablation test, and is removed i
   1. Before the Sage plan call and each Swift call (milestone check, conflict check), call `may_initiate("sage_call", ...)` (spend counted for Sage; Swift with `spend=False` unless a Swift budget exists, state which). Refused: no call, trace row, retry after the existing retry window.
   2. New setting `AURA_AUTONOMY_BUDGET_EXEMPT_KINDS` (default `["needs_decision"]`): delivered items of these kinds still need the level, but spend no message budget, so approval requests (merges, graphs) are never held to the next day by the budget.
 - **Tests:** gate refused means no Sage or Swift call and a trace row; allowed spends a `sage_calls` unit; a `needs_decision` delivery at level 1 with the message budget exhausted is still delivered; `task_done` with an exhausted budget is held.
+
+---
+
+**FU-09 Call `sync_server_tools` where MCP servers connect**
+- **Tier:** bulk (Sonnet)
+- **Depends on:** P2-21
+- **Files:** `src/aura/connections/mcp_client.py` (the connection manager from `get_mcp_connection_manager`), `src/aura/engines/learning/engine.py` (around line 1228, where MCP tools are learned), new `tests/unit/test_mcp_sync_wiring.py`
+- **Change:** when a server connects or reconnects through the connection manager, call `sync_server_tools(client)`; when it disconnects or a call fails with a connection error, call `registry.set_server_offline(server)`. Only when `settings.tool_presence_enabled` is on. Never raises into the caller.
+- **Tests:** a fake manager connecting a fake server registers its tools; disconnect marks them offline (absent from presence); flag off changes nothing.

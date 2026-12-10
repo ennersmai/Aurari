@@ -187,3 +187,19 @@ DEFINE FIELD IF NOT EXISTS tokens_cached ON turn_trace TYPE option<int>;
 DEFINE FIELD IF NOT EXISTS prompt_budget ON turn_trace TYPE option<object> FLEXIBLE;
 DEFINE INDEX IF NOT EXISTS turn_trace_started ON turn_trace FIELDS started_at;
 DEFINE INDEX IF NOT EXISTS turn_trace_turn_id ON turn_trace FIELDS turn_id UNIQUE;
+-- P2-40: the split decided per turn (numbers only).
+DEFINE FIELD IF NOT EXISTS context_budget ON turn_trace TYPE option<object> FLEXIBLE;
+
+-- Rolling conversation summary (P2-40): one row per conversation key (app conversation id
+-- or a Discord DM/channel venue). Older messages that no longer fit the history, folded by L5
+-- after the reply; covered_hash marks the last message folded in.
+DEFINE TABLE IF NOT EXISTS conversation_summary SCHEMAFULL;
+DEFINE FIELD IF NOT EXISTS conversation ON conversation_summary TYPE string;
+DEFINE FIELD IF NOT EXISTS summary ON conversation_summary TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS covered_hash ON conversation_summary TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS covered_messages ON conversation_summary TYPE option<int>;
+DEFINE FIELD IF NOT EXISTS tokens ON conversation_summary TYPE option<int>;
+DEFINE FIELD IF NOT EXISTS model ON conversation_summary TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS created_at ON conversation_summary TYPE option<datetime>;
+DEFINE FIELD IF NOT EXISTS updated_at ON conversation_summary TYPE option<datetime>;
+DEFINE INDEX IF NOT EXISTS conversation_summary_key ON conversation_summary FIELDS conversation UNIQUE;

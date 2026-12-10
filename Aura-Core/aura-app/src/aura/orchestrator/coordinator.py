@@ -100,6 +100,10 @@ class TurnContext:
     skill_index: str | None = None
     skill_body: str | None = None
     skill_name: str | None = None
+    # P2-40: the rolling summary in the prompt and the history floor (messages);
+    # both None with context_budget_enabled off.
+    history_summary: str | None = None
+    history_floor_messages: int | None = None
 
 
 @dataclass
@@ -1259,6 +1263,7 @@ Constraints:
         appraisal_task: "asyncio.Task | None" = None,
         chosen_skills: list | None = None,
         turn_tools: list[str] | None = None,
+        context_plan: Any = None,
     ) -> None:
         """Schedule the post-response chain in the background (never awaited here).
 
@@ -1288,6 +1293,8 @@ Constraints:
                 if chosen_skills
                 else {}
             ),
+            # Only passed with context_budget_enabled (P2-40): the rolling summary update.
+            **({"context_plan": context_plan} if context_plan is not None else {}),
         )
         trace = turn_trace.current()
         if trace is not None:
@@ -1395,6 +1402,71 @@ Constraints:
             self.logger.debug(f"Working-set offer failed (non-critical): {e}")
             return []
 
+    def _conversation_started(self, key: str | None, history: list | None) -> Any:
+        """When this conversation started, as far as this process knows (P2-40).
+
+        The first turn seen for ``key`` sets it to now; an unknown start (a
+        conversation older than the process) is also now.
+        """
+        now = get_clock().now()
+        if not key:
+            return now
+        starts = self.__dict__.setdefault("_conversation_starts", {})
+        return starts.setdefault(key, now)
+
+    async def _plan_context_budget(
+        self,
+        user_input: str,
+        conversation_history: list[dict[str, str]] | None,
+        profile: TierProfile | None,
+        route: str | None,
+        context_limit: int | None,
+        conversation_id: str | None,
+        venue: str,
+    ) -> Any:
+        """Split the turn's context budget and choose the history before recall (P2-40).
+
+        Reads the stored rolling summary only when older messages do not fit.
+        No model call.
+        """
+        from aura.engines.memory import rolling_summary
+        from aura.orchestrator import context_budget
+
+        key = context_budget.conversation_key(conversation_id, venue)
+        plan = context_budget.plan_turn(
+            profile or active_profile(),
+            user_input,
+            conversation_history,
+            context_limit=context_limit,
+            l1_route=route,
+            clock=get_clock(),
+            conversation_started=self._conversation_started(key, conversation_history),
+            key=key,
+        )
+        if plan.overflow and key:
+            plan.use_summary(await rolling_summary.load_text(key))
+        return plan
+
+    def _apply_context_budget(self, plan: Any, ctx: TurnContext) -> list[dict[str, str]]:
+        """Flow unused memory tokens to history and set the final history (P2-40)."""
+        packet = ctx.packet
+        used = packet.trace.tokens_after if packet is not None else 0
+        dedup = (
+            sum(1 for item in packet.trace.items if item.fate == "in_history")
+            if packet is not None else 0
+        )
+        plan.absorb_memory(used, dedup)
+        ctx.history_summary = plan.summary_in_prompt
+        ctx.history_floor_messages = plan.floor_messages
+        sc = ctx.synthesis_context
+        sc.conversation_history = plan.history
+        sc.history_summary = plan.summary_in_prompt
+        sc.history_floor_messages = plan.floor_messages
+        record = plan.trace_record()
+        turn_trace.note_context_budget(record)
+        self._publish_trace("CONTEXT", "budget_split", record)
+        return plan.history
+
     async def _gather_turn_context(
         self,
         user_input: str,
@@ -1404,6 +1476,7 @@ Constraints:
         venue: str = "app",
         recall_token_budget: int | None = None,
         requester_role: str = "guest",
+        recall_history_texts: list[str] | None = None,
     ) -> TurnContext:
         """Gather engine context and assemble the L3 ``SynthesisContext`` (W2-08).
 
@@ -1494,6 +1567,7 @@ Constraints:
                     venue=venue,
                     token_budget=recall_token_budget,
                     working_set=working_set,
+                    history_user_texts=list(recall_history_texts or []),
                 ))
             except Exception as e:
                 self.logger.warning(f"Recall engine failed (non-critical): {e}")
@@ -1650,6 +1724,7 @@ Constraints:
                 venue=venue,
                 token_budget=recall_token_budget,
                 working_set=working_set,
+                history_user_texts=list(recall_history_texts or []),
             ))
         except Exception as e:
             self.logger.warning(f"Recall engine failed (non-critical): {e}")
@@ -1766,6 +1841,8 @@ Constraints:
                 skill_index=ctx.skill_index,
                 skill_body=ctx.skill_body,
                 skill_name=ctx.skill_name,
+                history_summary=ctx.history_summary,
+                history_floor_messages=ctx.history_floor_messages,
             )
 
             round_span = turn_trace.begin(
@@ -1931,6 +2008,8 @@ Constraints:
                 skill_index=ctx.skill_index,
                 skill_body=ctx.skill_body,
                 skill_name=ctx.skill_name,
+                history_summary=ctx.history_summary,
+                history_floor_messages=ctx.history_floor_messages,
             )
 
             round_response = ""
@@ -2193,7 +2272,7 @@ Constraints:
             l2_reasoning_enabled = l2_reasoning_allowed(profile)
             # Route and stakes are None unless l1_routes_enabled (P2-06).
             reasoning_enabled = l3_reasoning_allowed(profile, route, stakes)
-            if conversation_history:
+            if conversation_history and not settings.context_budget_enabled:
                 history_for_turn = trim_history(conversation_history, profile, estimate_tokens)
             self._publish_trace("TIER", "profile_applied", {
                 "tier_name": profile.name,
@@ -2202,6 +2281,17 @@ Constraints:
         turn_trace.annotate(
             route=route, tier=TIER_NAMES.get(settings.model_stack_index, "lean"),
         )
+        # P2-40: one token budget split between history and memory (no model call).
+        context_plan = None
+        recall_budget = recall_budget_tokens(profile) if profile else None
+        if settings.context_budget_enabled:
+            with turn_trace.span("context_budget"):
+                context_plan = await self._plan_context_budget(
+                    user_input, conversation_history, profile, route, context_limit,
+                    conversation_id, venue,
+                )
+            history_for_turn = context_plan.history
+            recall_budget = max(1, context_plan.memory_budget)
         if appraisal is not None and appraisal.task is not None:
             # Wait for the appraisal up to the deadline, before any emotion state is
             # read for this turn. If it is not done it is NOT cancelled: it finishes
@@ -2221,9 +2311,15 @@ Constraints:
                 history_for_turn,
                 stream=stream,
                 venue=venue,
-                recall_token_budget=recall_budget_tokens(profile) if profile else None,
+                recall_token_budget=recall_budget,
                 requester_role=requester_role,
+                **(
+                    {"recall_history_texts": context_plan.history_user_texts()}
+                    if context_plan is not None else {}
+                ),
             )
+        if context_plan is not None:
+            history_for_turn = self._apply_context_budget(context_plan, ctx)
         ctx.tier_profile = profile
         ctx.route = route
         ctx.stakes = stakes
@@ -2334,6 +2430,7 @@ Constraints:
             appraisal_task=appraisal.task if appraisal is not None else None,
             chosen_skills=ctx.chosen_skills,
             turn_tools=ctx.turn_tools,
+            **({"context_plan": context_plan} if context_plan is not None else {}),
         )
         if appraisal is not None:
             appraisal.handed_off = True
@@ -2684,6 +2781,7 @@ Constraints:
         appraisal_task: "asyncio.Task | None" = None,
         chosen_skills: list | None = None,
         turn_tools: list[str] | None = None,
+        context_plan: Any = None,
     ) -> None:
         """
         Execute post-response tasks in correct dependency order.
@@ -2838,6 +2936,15 @@ Constraints:
                     )
             except Exception as exc:
                 self.logger.warning(f"Skill attribution failed (non-critical): {exc}")
+
+        # 3d. Rolling conversation summary (P2-40): L5 folds the messages older than
+        #     the history floor when this turn left some out. Never raises.
+        if context_plan is not None and settings.context_budget_enabled:
+            turn_trace.step("post.rolling_summary", "llm", model=settings.active_l5_model)
+            from aura.engines.memory import rolling_summary
+
+            outcome = await rolling_summary.maybe_update(self.llm_layers, context_plan)
+            turn_trace.end_step(outcome=outcome)
 
         # 4. Run L2 Analysis (if enabled AND L2 layer not bypassed via inference cockpit)
         if enable_l2 and settings.layer_l2_enabled:

@@ -3102,3 +3102,6 @@ TaskQueueService could not write to a database built from the real schema script
 - P2-18 stable-first prompt, cache hints, prompt budgets: Opus. Passed review.
 - P2-19 tool presence (full/stub/absent), preconditions, stub upgrade, find_capability: Opus. Passed review (executor gates refactored into shared functions, same order and messages).
 - Full suite: 1888 passed, 4 skipped.
+- P2-21 MCP tools through presence (risk execute, same gates): Sonnet. Passed review; wiring carded as FU-09.
+- P2-40 context budget split, dedup, rolling summary: Opus. Supervisor fix: the summary respects the cockpit L5 switch.
+- Full suite: 1928 passed, 4 skipped.

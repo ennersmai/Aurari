@@ -353,6 +353,27 @@ class MCPConnectionManager:
         return sorted(self._connections.keys())
 
 
+async def sync_server_tools(client: "MCPClient", registry: Any = None) -> list[str]:
+    """Discover a server's tools and register them as ToolRecords (P2-21).
+
+    An unreachable server makes its tools absent (marked offline); this never
+    raises, so an offline server is never an error in a turn. Does nothing with
+    ``tool_presence_enabled`` off (MCP offering is then as before).
+    """
+    from aura.config import settings
+    from aura.executor.tool_registry import get_tool_registry
+
+    if not settings.tool_presence_enabled:
+        return []
+    registry = registry or get_tool_registry()
+    try:
+        tools = await client.discover_tools()
+    except Exception as exc:  # noqa: BLE001 - offline, timeout or SDK missing: tools go absent
+        registry.set_server_offline(client.server_name, str(exc))
+        return []
+    return registry.register_mcp_server(client.server_name, tools)
+
+
 _GLOBAL_MCP_MANAGER: MCPConnectionManager | None = None
 _GLOBAL_MCP_MANAGER_LOCK = asyncio.Lock()
 
