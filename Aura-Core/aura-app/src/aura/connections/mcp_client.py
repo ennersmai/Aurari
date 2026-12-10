@@ -287,6 +287,7 @@ class MCPClient:
         except Exception as e:
             self._last_error = str(e)
             self._connected = False
+            _mark_server_offline(self.server_name, str(e))
             raise MCPServerOfflineError(
                 f"MCP tools discovery failed (server={self.server_name}): {e}"
             ) from e
@@ -334,7 +335,12 @@ class MCPConnectionManager:
             self._configs[server_name] = config
             self._connections[server_name] = client
 
-        await client.connect()
+        try:
+            await client.connect()
+        except Exception as exc:
+            _mark_server_offline(server_name, str(exc))
+            raise
+        await _sync_after_connect(client)
         return client
 
     def get(self, server_name: str) -> MCPClient | None:
@@ -348,6 +354,7 @@ class MCPConnectionManager:
             client = self._connections.get(server_name)
         if client:
             await client.close()
+            _mark_server_offline(server_name, "disconnected")
 
     def list_servers(self) -> list[str]:
         return sorted(self._connections.keys())
@@ -372,6 +379,28 @@ async def sync_server_tools(client: "MCPClient", registry: Any = None) -> list[s
         registry.set_server_offline(client.server_name, str(exc))
         return []
     return registry.register_mcp_server(client.server_name, tools)
+
+
+def _mark_server_offline(server_name: str, error: str | None = None) -> None:
+    """Mark a server's registered tools offline (FU-09). Flag off: nothing; never raises."""
+    try:
+        from aura.config import settings
+
+        if not settings.tool_presence_enabled:
+            return
+        from aura.executor.tool_registry import get_tool_registry
+
+        get_tool_registry().set_server_offline(server_name, error)
+    except Exception:  # noqa: BLE001 - presence bookkeeping must never break a caller
+        logger.debug("set_server_offline failed for %s", server_name, exc_info=True)
+
+
+async def _sync_after_connect(client: "MCPClient") -> None:
+    """Register a freshly (re)connected server's tools (FU-09). Never raises."""
+    try:
+        await sync_server_tools(client)
+    except Exception:  # noqa: BLE001
+        logger.debug("sync_server_tools failed for %s", getattr(client, "server_name", "?"), exc_info=True)
 
 
 _GLOBAL_MCP_MANAGER: MCPConnectionManager | None = None

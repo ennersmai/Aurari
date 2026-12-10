@@ -144,6 +144,8 @@ class TurnTrace:
         self._stream_usage: dict[str, Any] | None = None
         # P2-40: the turn's history/memory split (numbers only).
         self.context_budget: dict[str, Any] | None = None
+        # P2-24: Striatum features (top, hashed text) and the labels learned.
+        self.striatum: dict[str, Any] | None = None
         self.consult: list[dict[str, Any]] = []
         self.handed_off = False
         self.closed = False
@@ -317,6 +319,7 @@ class TurnTrace:
             "tokens_cached": self.tokens_cached(),
             "prompt_budget": self.prompt_budget,
             "context_budget": self.context_budget,
+            "striatum": self.striatum,
         }
         return self.record
 
@@ -470,6 +473,22 @@ def note_context_budget(report: dict[str, Any]) -> None:
             trace.context_budget = _clean(report)
     except Exception as exc:  # noqa: BLE001
         logger.debug("turn trace context budget note failed: %s", exc)
+
+
+def note_striatum(**fields: Any) -> None:
+    """Merge Striatum fields into the turn's ``striatum`` record (P2-24). Never raises.
+
+    The caller builds JSON-safe values: names, numbers, and feature names whose
+    text kinds stay hashed unless ``striatum_trace_words`` is on.
+    """
+    try:
+        trace = current()
+        if trace is not None:
+            if trace.striatum is None:
+                trace.striatum = {}
+            trace.striatum.update({str(k): v for k, v in fields.items()})
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("turn trace striatum note failed: %s", exc)
 
 
 def take_prompt_budget() -> dict[str, Any] | None:
@@ -632,7 +651,7 @@ _ROW_DEFAULTS = {
     "requester_role": None, "route": None, "tier": None, "prompt_blocks": None,
     "prompt_tokens": None, "user_message_share": None, "spans": [], "spans_dropped": 0,
     "consult": [], "total_cost_usd": None, "cost_complete": None,
-    "tokens_cached": None, "prompt_budget": None, "context_budget": None,
+    "tokens_cached": None, "prompt_budget": None, "context_budget": None, "striatum": None,
 }
 _SPAN_DEFAULTS = {
     "parent": None, "duration_ms": None, "model": None, "tokens_in": None, "tokens_out": None,

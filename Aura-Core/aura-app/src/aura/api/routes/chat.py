@@ -438,6 +438,12 @@ async def post_outcome(request: OutcomeRequest) -> dict[str, Any]:
 
             await apply_outcome_for_turn(SkillStore(orchestrator.db), eid, signal)
 
+    if settings.striatum_mode != "off":
+        # P2-24: thumbs down relabels that turn's tools (unchanged when off).
+        from aura.engines.striatum.learn import with_outcome_hook
+
+        on_outcome = with_outcome_hook(on_outcome)
+
     stored = await apply_explicit_outcome(
         orchestrator.learning_engine, experience_id, request.signal, on_outcome
     )

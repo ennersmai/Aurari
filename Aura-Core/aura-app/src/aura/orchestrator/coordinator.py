@@ -104,6 +104,9 @@ class TurnContext:
     # both None with context_budget_enabled off.
     history_summary: str | None = None
     history_floor_messages: int | None = None
+    # P2-24: the owner turn's Striatum record (levels, situation, executed calls);
+    # None with striatum_mode off and for guests.
+    striatum: Any = None
 
 
 @dataclass
@@ -1264,6 +1267,7 @@ Constraints:
         chosen_skills: list | None = None,
         turn_tools: list[str] | None = None,
         context_plan: Any = None,
+        striatum_turn: Any = None,
     ) -> None:
         """Schedule the post-response chain in the background (never awaited here).
 
@@ -1295,6 +1299,8 @@ Constraints:
             ),
             # Only passed with context_budget_enabled (P2-40): the rolling summary update.
             **({"context_plan": context_plan} if context_plan is not None else {}),
+            # Only passed for an owner turn with striatum_mode not off (P2-24).
+            **({"striatum_turn": striatum_turn} if striatum_turn is not None else {}),
         )
         trace = turn_trace.current()
         if trace is not None:
@@ -1894,6 +1900,8 @@ Constraints:
         # Define on_tool_result callback for emotion appraisal when enabled
         async def _on_tool_result(tool_name: str, success: bool) -> None:
             ctx.turn_tools.append(tool_name)
+            if ctx.striatum is not None:
+                ctx.striatum.calls.append((tool_name, success))
             if settings.emotion_appraisal_enabled:
                 if success:
                     event = tool_succeeded(tool_name)
@@ -1913,7 +1921,7 @@ Constraints:
             seed_results=seed,
             on_tool_result=(
                 _on_tool_result
-                if settings.emotion_appraisal_enabled or ctx.chosen_skills
+                if settings.emotion_appraisal_enabled or ctx.chosen_skills or ctx.striatum is not None
                 else None
             ),
             turn_budget_seconds=ctx.tier_profile.turn_budget_seconds if ctx.tier_profile else None,
@@ -2044,6 +2052,8 @@ Constraints:
         # Define on_tool_result callback for emotion appraisal when enabled
         async def _on_tool_result(tool_name: str, success: bool) -> None:
             ctx.turn_tools.append(tool_name)
+            if ctx.striatum is not None:
+                ctx.striatum.calls.append((tool_name, success))
             if settings.emotion_appraisal_enabled:
                 if success:
                     event = tool_succeeded(tool_name)
@@ -2068,7 +2078,7 @@ Constraints:
             seed_results=seed,
             on_tool_result=(
                 _on_tool_result
-                if settings.emotion_appraisal_enabled or ctx.chosen_skills
+                if settings.emotion_appraisal_enabled or ctx.chosen_skills or ctx.striatum is not None
                 else None
             ),
             turn_budget_seconds=ctx.tier_profile.turn_budget_seconds if ctx.tier_profile else None,
@@ -2380,6 +2390,29 @@ Constraints:
         with turn_trace.span("skills"):
             await self._select_skills(ctx, user_input, requester_role, profile)
 
+        # Stage 6.7: Striatum situation and offered levels (P2-24). Owner turns with
+        # striatum_mode not off only; data already in hand, no query, no featurizing.
+        if settings.striatum_mode != "off" and requester_role == "owner":
+            try:
+                from aura.engines.striatum import learn as striatum_learn
+
+                ctx.striatum = striatum_learn.begin_turn(
+                    message=user_input,
+                    offered_tools=ctx.offered_tools,
+                    presence=ctx.presence,
+                    goal_context=ctx.goal_context,
+                    route=ctx.route,
+                    stakes=ctx.stakes,
+                    emotional_state=ctx.emotional_state,
+                    venue=ctx.venue,
+                    requester_role=requester_role,
+                    conversation_id=conversation_id,
+                    user_id=user_id,
+                )
+            except Exception as e:
+                self.logger.warning(f"Striatum turn setup failed (non-critical): {e}")
+                ctx.striatum = None
+
         # Stage 7: cache the system prompt for debugging (before synthesis).
         await self._cache_system_prompt(ctx.synthesis_context, user_input, user_id)
 
@@ -2435,6 +2468,7 @@ Constraints:
             chosen_skills=ctx.chosen_skills,
             turn_tools=ctx.turn_tools,
             **({"context_plan": context_plan} if context_plan is not None else {}),
+            **({"striatum_turn": ctx.striatum} if ctx.striatum is not None else {}),
         )
         if appraisal is not None:
             appraisal.handed_off = True
@@ -2786,6 +2820,7 @@ Constraints:
         chosen_skills: list | None = None,
         turn_tools: list[str] | None = None,
         context_plan: Any = None,
+        striatum_turn: Any = None,
     ) -> None:
         """
         Execute post-response tasks in correct dependency order.
@@ -2853,6 +2888,12 @@ Constraints:
                     from aura.engines.learning.skill_store import SkillStore
 
                     await apply_outcome_for_turn(SkillStore(self.db), eid, signal)
+
+            if settings.striatum_mode != "off":
+                # P2-24: a corrected owner turn relabels its tools (unchanged when off).
+                from aura.engines.striatum.learn import with_outcome_hook
+
+                on_outcome = with_outcome_hook(on_outcome)
 
             await track_turn_outcome(
                 self.learning_engine,
@@ -2940,6 +2981,17 @@ Constraints:
                     )
             except Exception as exc:
                 self.logger.warning(f"Skill attribution failed (non-critical): {exc}")
+
+        # 3c'. Striatum labels and updates (P2-24): owner turns only, striatum_mode not
+        #      off. Logs and swallows its own failures; the reply has already gone.
+        if striatum_turn is not None:
+            turn_trace.step("post.striatum")
+            from aura.engines.striatum.learn import learn_turn
+
+            await learn_turn(
+                striatum_turn,
+                experience_id=experience_id if isinstance(experience_id, str) else None,
+            )
 
         # 3d. Rolling conversation summary (P2-40): L5 folds the messages older than
         #     the history floor when this turn left some out. Never raises.

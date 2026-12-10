@@ -60,6 +60,8 @@ class ToolPresence:
     notes: dict[str, str] = field(default_factory=dict)  # name -> failed precondition note
     pool: dict[str, Any] = field(default_factory=dict)  # every tool this turn may offer
     upgraded: set[str] = field(default_factory=set)  # stub upgrades this turn
+    # Pool tools returned by find_capability this turn (Striatum misses, P2-24).
+    found: set[str] = field(default_factory=set)
 
     def full_names(self) -> list[str]:
         return [r.name for r in self.full]
@@ -113,7 +115,10 @@ class ToolPresence:
         full = set(self.full_names())
         for name in names:
             record = self.pool.get(name)
-            if record is None or name in full:
+            if record is None:
+                continue
+            self.found.add(name)
+            if name in full:
                 continue
             self.stubs = [r for r in self.stubs if r.name != name]
             self.full.append(record)

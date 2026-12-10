@@ -2998,6 +2998,62 @@ class Settings(BaseSettings):
         validation_alias="AURA_STRIATUM_SHARED_SHARDS",
         description="P2-23: the shared matrix is stored as this many rows (by situation hash).",
     )
+    # P2-24: labels learned after each owner turn (plan 8.1 table). Runs only when
+    # striatum_mode is shadow or on, in the post-response chain.
+    striatum_label_success: float = Field(
+        default=1.0,
+        ge=0.0,
+        le=1.0,
+        validation_alias="AURA_STRIATUM_LABEL_SUCCESS",
+        description="P2-24: label of a full or stub tool that was called and succeeded.",
+    )
+    striatum_label_failed: float = Field(
+        default=0.3,
+        ge=0.0,
+        le=1.0,
+        validation_alias="AURA_STRIATUM_LABEL_FAILED",
+        description="P2-24: label of a called tool that failed, or whose turn Mai corrected "
+                    "(outcome signal negative or thumbs down).",
+    )
+    striatum_label_unused: float = Field(
+        default=0.1,
+        ge=0.0,
+        le=1.0,
+        validation_alias="AURA_STRIATUM_LABEL_UNUSED",
+        description="P2-24: label of a full tool that was not called (small: it may have been a sensible backup).",
+    )
+    striatum_label_miss: float = Field(
+        default=1.0,
+        ge=0.0,
+        le=1.0,
+        validation_alias="AURA_STRIATUM_LABEL_MISS",
+        description="P2-24: label of an absent tool that was called and succeeded (found through "
+                    "find_capability, or called by name).",
+    )
+    striatum_miss_lr_scale: float = Field(
+        default=2.0,
+        gt=0.0,
+        validation_alias="AURA_STRIATUM_MISS_LR_SCALE",
+        description="P2-24: learning-rate multiplier of a miss (capped by striatum_lr_scale_max).",
+    )
+    striatum_update_chunk: int = Field(
+        default=32,
+        ge=1,
+        validation_alias="AURA_STRIATUM_UPDATE_CHUNK",
+        description="P2-24: most channel updates applied and saved in one batch under the store lock.",
+    )
+    striatum_learn_keep_turns: int = Field(
+        default=64,
+        ge=0,
+        validation_alias="AURA_STRIATUM_LEARN_KEEP_TURNS",
+        description="P2-24: labelled owner turns kept in memory so a later correction can relabel them.",
+    )
+    striatum_learn_max_conversations: int = Field(
+        default=256,
+        ge=1,
+        validation_alias="AURA_STRIATUM_LEARN_MAX_CONVERSATIONS",
+        description="P2-24: conversations whose last tools are kept in memory for the recent-tool features.",
+    )
 
     # P2-18: L3 prompt in cache order (stable prefix first), cache hints, 7.1 budgets.
     prompt_cache_order_enabled: bool = Field(
