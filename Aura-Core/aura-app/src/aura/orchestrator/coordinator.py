@@ -7,6 +7,7 @@ Coordinates all engines, handles conflicts, maintains coherence.
 import json
 import logging
 import asyncio
+import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from enum import Enum
@@ -107,6 +108,17 @@ class TurnContext:
     # P2-24: the owner turn's Striatum record (levels, situation, executed calls);
     # None with striatum_mode off and for guests.
     striatum: Any = None
+
+
+@dataclass
+class _StriatumRank:
+    """P2-25 on mode: Striatum's ranking of the turn's pool, or why select_tools ranks."""
+
+    decision: Any = None          # decide.Decision; None means select_tools ranks
+    ranked: list = field(default_factory=list)
+    situation: Any = None         # TurnContext the decision featurized
+    pool: list | None = None
+    fallback: str | None = None
 
 
 @dataclass
@@ -753,41 +765,106 @@ Constraints:
         args["exclude"] = set(args.get("exclude", ())) | {FIND_CAPABILITY}
         return args
 
+    @staticmethod
+    def _presence_pool(requester_role: str, tier_args: dict) -> list:
+        """Every registry tool the requester may use this turn: owner only, online,
+        and not excluded by the tier or the session (the same exclusions as selection)."""
+        if requester_role != "owner":
+            return []
+        excluded = set(tier_args.get("exclude", ()))
+        return [
+            r for r in get_tool_registry().all()
+            if r.health.status != "offline" and r.name not in excluded
+        ]
+
+    @staticmethod
+    def _precondition_ctx(ctx: "TurnContext", user_input: str, requester_role: str, prof: Any) -> Any:
+        from aura.executor.tool_presence import PreconditionContext
+
+        return PreconditionContext(
+            user_input=user_input,
+            requester_role=requester_role,
+            venue=ctx.venue,
+            session=ctx.session,
+            profile=prof,
+        )
+
+    def _striatum_rank(
+        self, ctx: "TurnContext", user_input: str, requester_role: str,
+        conversation_id: str | None, user_id: str, pool_args: dict,
+    ) -> "_StriatumRank":
+        """P2-25 on mode: Striatum ranks the turn's pool (no model call, no query).
+
+        Returns an empty result with the fallback reason when Striatum is not ready
+        (see ``decide.on_mode_model``) or fails; the caller then uses select_tools.
+        The ranked tools still go through ``build_presence`` (always_full,
+        preconditions, caps, find_capability) and only pool tools are ever ranked.
+        """
+        from aura.engines.striatum import decide as striatum_decide
+        from aura.engines.striatum import learn as striatum_learn
+        from aura.engines.striatum.features import featurize
+
+        model, reason = striatum_decide.on_mode_model(requester_role)
+        if model is None:
+            return _StriatumRank(fallback=reason)
+        t0 = time.perf_counter()
+        try:
+            situation = striatum_learn.situation_of(
+                message=user_input,
+                goal_context=ctx.goal_context,
+                route=ctx.route,
+                stakes=ctx.stakes,
+                emotional_state=ctx.emotional_state,
+                venue=ctx.venue,
+                requester_role=requester_role,
+                conversation_id=conversation_id,
+                user_id=user_id,
+            )
+            pool = self._presence_pool(requester_role, pool_args)
+            decision = striatum_decide.decide(model, featurize(situation), pool)
+        except Exception as e:  # noqa: BLE001 - select_tools takes over
+            self.logger.warning(f"Striatum ranking failed, using select_tools: {e}")
+            return _StriatumRank(fallback="error")
+        elapsed_ms = (time.perf_counter() - t0) * 1000
+        decision.elapsed_ms = elapsed_ms
+        if elapsed_ms > settings.striatum_decide_budget_ms:
+            self.logger.warning(
+                "Striatum ranking took %.1f ms (budget %.1f ms)", elapsed_ms, settings.striatum_decide_budget_ms
+            )
+            turn_trace.note_striatum(decide_over_budget=round(elapsed_ms, 3))
+        return _StriatumRank(
+            decision=decision,
+            ranked=striatum_decide.ranked_records(decision, pool),
+            situation=situation,
+            pool=pool,
+        )
+
     def _apply_tool_presence(
-        self, ctx: "TurnContext", user_input: str, requester_role: str, profile: Any, tier_args: dict
+        self, ctx: "TurnContext", user_input: str, requester_role: str, profile: Any, tier_args: dict,
+        stub_only: Any = (),
     ) -> int:
         """Split the ranked tools into full, stub and absent (P2-19). No model call.
         Returns the number of preconditions skipped for the time budget.
 
-        The pool is every registry tool the requester may use this turn: owner only,
-        online, and not excluded by the tier or the session (the same exclusions as
-        selection). ``ctx.offered_tools`` becomes the full list, which upgrades and
-        find_capability promotions extend in place.
+        The pool is :meth:`_presence_pool`. ``ctx.offered_tools`` becomes the full
+        list, which upgrades and find_capability promotions extend in place.
+        ``stub_only``: tools Striatum ranked at stub level (P2-25, on mode).
         """
-        from aura.executor.tool_presence import PreconditionContext, build_presence
+        from aura.executor.tool_presence import build_presence
         from aura.tiers import active_profile
 
         if requester_role != "owner":
             ctx.presence = None
             ctx.offered_tools = []
             return 0
-        excluded = set(tier_args.get("exclude", ()))
-        pool = [
-            r for r in get_tool_registry().all()
-            if r.health.status != "offline" and r.name not in excluded
-        ]
+        pool = self._presence_pool(requester_role, tier_args)
         prof = profile or active_profile()
         presence, skipped = build_presence(
             list(ctx.offered_tools or []),
             pool,
             prof,
-            PreconditionContext(
-                user_input=user_input,
-                requester_role=requester_role,
-                venue=ctx.venue,
-                session=ctx.session,
-                profile=prof,
-            ),
+            self._precondition_ctx(ctx, user_input, requester_role, prof),
+            stub_only=stub_only,
         )
         ctx.presence = presence
         ctx.offered_tools = presence.full
@@ -2350,6 +2427,8 @@ Constraints:
             begin_consult_turn()
         # Stage 6.5: select the tools to offer the model this turn (W2-35).
         sel_span = turn_trace.begin("tool_selection")
+        striatum_on = _StriatumRank()
+        pool_args: dict | None = None
         try:
             tier_args = (
                 {"top_k": profile.tools_offered_max, "exclude": gated_tools_denied(profile)}
@@ -2359,12 +2438,24 @@ Constraints:
             if session_excluded:
                 tier_args["exclude"] = set(tier_args.get("exclude", ())) | session_excluded
             pool_args = tier_args
-            if settings.tool_presence_enabled:
-                # P2-19: rank enough tools for the full and stub levels.
-                tier_args = self._presence_selection_args(tier_args, profile)
-            ctx.offered_tools = await get_tool_registry().select_tools(
-                user_input, requester_role=requester_role, **tier_args
-            )
+            if settings.striatum_mode == "on" and requester_role == "owner":
+                # P2-25: Striatum ranks the pool when it is ready; select_tools otherwise.
+                striatum_on = self._striatum_rank(
+                    ctx, user_input, requester_role, conversation_id, user_id, pool_args
+                )
+                sel_span.set(
+                    striatum="striatum" if striatum_on.decision is not None else "select_tools",
+                    **({"striatum_fallback": striatum_on.fallback} if striatum_on.fallback else {}),
+                )
+            if striatum_on.decision is not None:
+                ctx.offered_tools = striatum_on.ranked
+            else:
+                if settings.tool_presence_enabled:
+                    # P2-19: rank enough tools for the full and stub levels.
+                    tier_args = self._presence_selection_args(tier_args, profile)
+                ctx.offered_tools = await get_tool_registry().select_tools(
+                    user_input, requester_role=requester_role, **tier_args
+                )
             if route == "task" and profile is not None:
                 if profile.allow_task_graph:
                     # Titan: offer plan_task first when it is registered and offered.
@@ -2374,7 +2465,10 @@ Constraints:
                 else:
                     ctx.prompt_notes.append(TASK_UNAVAILABLE_NOTE)
             if settings.tool_presence_enabled:
-                skipped = self._apply_tool_presence(ctx, user_input, requester_role, profile, pool_args)
+                skipped = self._apply_tool_presence(
+                    ctx, user_input, requester_role, profile, pool_args,
+                    stub_only=striatum_on.decision.stub_only if striatum_on.decision is not None else (),
+                )
                 if skipped:
                     sel_span.set(preconditions_skipped=skipped)
         except Exception as e:
@@ -2392,10 +2486,15 @@ Constraints:
 
         # Stage 6.7: Striatum situation and offered levels (P2-24). Owner turns with
         # striatum_mode not off only; data already in hand, no query, no featurizing.
+        # P2-25: plus the pool, profile and precondition context, so the post-response
+        # chain can compute Striatum's shadow presence off the reply path.
         if settings.striatum_mode != "off" and requester_role == "owner":
             try:
                 from aura.engines.striatum import learn as striatum_learn
+                # active_profile is imported at module level; a local import here would
+                # make the name local to the whole turn function (UnboundLocalError).
 
+                prof = profile or active_profile()
                 ctx.striatum = striatum_learn.begin_turn(
                     message=user_input,
                     offered_tools=ctx.offered_tools,
@@ -2408,6 +2507,16 @@ Constraints:
                     requester_role=requester_role,
                     conversation_id=conversation_id,
                     user_id=user_id,
+                    situation=striatum_on.situation,
+                    pool=(
+                        striatum_on.pool if striatum_on.pool is not None
+                        else self._presence_pool(requester_role, pool_args)
+                    ) if pool_args is not None else None,
+                    profile=prof,
+                    precondition_ctx=self._precondition_ctx(ctx, user_input, requester_role, prof),
+                    source="striatum" if striatum_on.decision is not None else "select_tools",
+                    fallback=striatum_on.fallback,
+                    decision=striatum_on.decision,
                 )
             except Exception as e:
                 self.logger.warning(f"Striatum turn setup failed (non-critical): {e}")

@@ -35,6 +35,8 @@ Read only "Decide" and "Check". Everything under "Reference" is background: deta
 
 ## Check (when you have time with the app running)
 
+- [ ] Striatum (P2-25) runs in shadow by default: it learns from your turns but changes nothing. Turn on `AURA_TURN_TRACE_ENABLED`, use Aura for a week, then run `python -m aura.engines.striatum.metrics` (from aura-app) and read docs/metrics/striatum.md. Switching `AURA_STRIATUM_MODE=on` (needs `AURA_TOOL_PRESENCE_ENABLED`) is your call.
+
 - [ ] Prompt v2 (`AURA_PROMPT_V2_ENABLED`, P2-12): with it on, run 20 ordinary turns per tier and fill the table in docs/metrics/prompt_tokens.md section 2.
 
 - [ ] `/chat`: spiral bottom right; no repeated text with `AURA_L3_NATIVE_TOOLS=true`.

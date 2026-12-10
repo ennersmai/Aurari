@@ -8,9 +8,11 @@ A turn offers each tool the requester may use at one of three levels:
 
 ``build_presence`` decides the levels in code (no model call): tools marked
 ``always_full`` (the record flag or ``settings.tool_always_full``) are full,
-then the ranked tools (from ``ToolRegistry.select_tools`` until Striatum, P2-25)
-fill full up to the profile's ``full_tools_max`` and stubs up to
-``stub_tools_max``; the rest are absent. ``find_capability`` is always full and
+then the ranked tools (from ``ToolRegistry.select_tools``, or Striatum in
+``striatum_mode`` on, P2-25) fill full up to the profile's ``full_tools_max``
+and stubs up to ``stub_tools_max``; the rest are absent. Striatum also passes
+``stub_only``: tools it ranks at stub level never take a full slot (an
+``always_full`` tool is full regardless). ``find_capability`` is always full and
 does not count against the cap.
 
 Preconditions run before the levels are decided, within
@@ -167,12 +169,14 @@ def build_presence(
     ctx: PreconditionContext,
     *,
     monotonic: Callable[[], float] = time.perf_counter,
+    stub_only: Iterable[str] = (),
 ) -> tuple[ToolPresence, int]:
     """Decide full, stub and absent for one turn; returns ``(presence, preconditions skipped)``.
 
     ``ranked`` is the selection order (best first); ``pool`` every tool the
     requester may use this turn (role, tier and session already applied).
-    Ranked tools outside the pool are ignored.
+    Ranked tools outside the pool are ignored. Ranked tools named in
+    ``stub_only`` (Striatum's stub level, P2-25) are offered as stubs at most.
     """
     pool_by_name = {r.name: r for r in pool}
     always_names = set(settings.tool_always_full)
@@ -187,10 +191,11 @@ def build_presence(
 
     notes, skipped = run_preconditions(order, ctx, monotonic=monotonic)
     always_set = {r.name for r in always}
+    capped = set(stub_only) - always_set
     full: list = []
     stubs: list = []
     for r in order:
-        failed = r.name in notes
+        failed = r.name in notes or r.name in capped
         if not failed and (r.name in always_set or len(full) < profile.full_tools_max):
             full.append(r)
         elif len(stubs) < profile.stub_tools_max:

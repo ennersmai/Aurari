@@ -17,6 +17,11 @@ Flow of one turn (striatum_mode shadow or on; nothing here runs while it is off)
    ``StriatumStore.update_and_save`` (one writer lock, saved after each chunk),
    and writes the top features and the label set on the turn trace. Errors are
    logged and swallowed.
+   Before the updates it records the turn's presence block (P2-25,
+   :func:`_presence_record`): the levels of the selector that offered the turn,
+   the levels Striatum would choose (shadow: computed here, after the reply, with
+   the pre-update weights; on: the levels it chose), the called tools and the
+   offer tokens per tool. ``aura.engines.striatum.metrics`` reads these blocks.
 4. A later negative outcome for that turn (G5-03 correction or rephrase, or
    Mai's thumbs down) reaches :func:`on_outcome`, which relabels the turn's
    successful tools with ``striatum_label_failed``.
@@ -102,6 +107,15 @@ class StriatumTurn:
     requester_role: str = "owner"
     presence: Any = None                    # ToolPresence; its ``found`` set is read after the turn
     calls: list[tuple[str, bool]] = field(default_factory=list)
+    # P2-25: what the shadow presence needs after the reply, and who offered this turn.
+    offered_full: list[str] = field(default_factory=list)   # full names in offer order
+    offered_stub: list[str] = field(default_factory=list)
+    pool: list[Any] | None = None           # tools the requester may use this turn
+    profile: Any = None
+    precondition_ctx: Any = None
+    source: str = "select_tools"            # "select_tools" | "striatum"
+    fallback: str | None = None             # why select_tools offered in on mode
+    decision: Any = None                    # on mode: decide.Decision of the reply path
 
 
 @dataclass(frozen=True)
@@ -140,6 +154,43 @@ def offered_levels(offered_tools: Iterable[Any], presence: Any = None) -> dict[s
     return levels
 
 
+def situation_of(
+    *,
+    message: str,
+    goal_context: Any,
+    route: str | None,
+    stakes: float | None,
+    emotional_state: Any,
+    venue: str | None,
+    requester_role: str,
+    conversation_id: str | None,
+    user_id: str,
+    now: datetime | None = None,
+) -> TurnContext:
+    """The turn's situation from data the coordinator already has (no query)."""
+    goal_ids: list[str] = []
+    if goal_context is not None:
+        focus = getattr(goal_context, "current_focus", None)
+        for g in ([focus] if focus is not None else []) + list(getattr(goal_context, "active_goals", None) or []):
+            gid = getattr(g, "goal_id", None)
+            if gid and str(gid) not in goal_ids:
+                goal_ids.append(str(gid))
+    key = conversation_key(conversation_id, user_id)
+    return TurnContext(
+        message=message or "",
+        # The recall packet exposes no entity names yet (open point); no e: features.
+        entities=(),
+        goal_ids=tuple(goal_ids),
+        recent_tools=tuple(_recent.get(key, ())),
+        route=route,
+        stakes=stakes,
+        emotion_deviation=emotion_deviation_of(emotional_state),
+        venue=venue,
+        requester_role=requester_role,
+        now=local_now(now),
+    )
+
+
 def begin_turn(
     *,
     message: str,
@@ -154,41 +205,47 @@ def begin_turn(
     conversation_id: str | None,
     user_id: str,
     now: datetime | None = None,
+    situation: TurnContext | None = None,
+    pool: Iterable[Any] | None = None,
+    profile: Any = None,
+    precondition_ctx: Any = None,
+    source: str = "select_tools",
+    fallback: str | None = None,
+    decision: Any = None,
 ) -> StriatumTurn | None:
     """Collect an owner turn's situation from data the coordinator already has.
 
     No query and no featurizing here (that runs after the reply). None when
-    striatum_mode is off or the requester is not the owner.
+    striatum_mode is off or the requester is not the owner. ``situation`` is
+    passed when on mode already built it for the decision; ``pool``, ``profile``
+    and ``precondition_ctx`` let the post-response chain compute the shadow
+    presence (P2-25).
     """
     if not active() or requester_role != "owner":
         return None
-    goal_ids: list[str] = []
-    if goal_context is not None:
-        focus = getattr(goal_context, "current_focus", None)
-        for g in ([focus] if focus is not None else []) + list(getattr(goal_context, "active_goals", None) or []):
-            gid = getattr(g, "goal_id", None)
-            if gid and str(gid) not in goal_ids:
-                goal_ids.append(str(gid))
-    key = conversation_key(conversation_id, user_id)
-    situation = TurnContext(
-        message=message or "",
-        # The recall packet exposes no entity names yet (open point); no e: features.
-        entities=(),
-        goal_ids=tuple(goal_ids),
-        recent_tools=tuple(_recent.get(key, ())),
-        route=route,
-        stakes=stakes,
-        emotion_deviation=emotion_deviation_of(emotional_state),
-        venue=venue,
-        requester_role=requester_role,
-        now=local_now(now),
-    )
+    if situation is None:
+        situation = situation_of(
+            message=message, goal_context=goal_context, route=route, stakes=stakes,
+            emotional_state=emotional_state, venue=venue, requester_role=requester_role,
+            conversation_id=conversation_id, user_id=user_id, now=now,
+        )
+    from aura.engines.striatum.decide import levels_of
+
+    offered = levels_of(presence, offered_tools)
     return StriatumTurn(
         situation=situation,
         levels=offered_levels(offered_tools, presence),
-        key=key,
+        key=conversation_key(conversation_id, user_id),
         requester_role=requester_role,
         presence=presence,
+        offered_full=offered["full"],
+        offered_stub=offered["stub"],
+        pool=list(pool) if pool is not None else None,
+        profile=profile,
+        precondition_ctx=precondition_ctx,
+        source=source,
+        fallback=fallback,
+        decision=decision,
     )
 
 
@@ -285,6 +342,67 @@ async def _apply(model: Any, store: Any, items: list[tuple[str, Any, float, floa
     return n
 
 
+def _called_names(calls: Sequence[tuple[str, bool]]) -> list[str]:
+    out: list[str] = []
+    for name, _ in calls:
+        if isinstance(name, str) and name != FIND_CAPABILITY and name not in out:
+            out.append(name)
+    return out
+
+
+def _presence_record(turn: StriatumTurn, fv: Any, model: Any, now: datetime) -> dict[str, Any]:
+    """The turn's presence block (P2-25): both selectors' levels, called tools, offer tokens.
+
+    Shadow (and on mode while select_tools offered): Striatum's presence is
+    computed here, after the reply, with the weights from before this turn's
+    updates, through the same ``build_presence`` (preconditions run again, within
+    their budget). On mode with Striatum offering: its levels are the turn's and
+    the selector's are unknown (select_tools did not run).
+    """
+    from aura.engines.striatum import decide as striatum_decide
+    from aura.executor.tool_registry import get_tool_registry, offer_tokens
+
+    offered = {"full": list(turn.offered_full), "stub": list(turn.offered_stub)}
+    rec: dict[str, Any] = {"source": turn.source, "fallback": turn.fallback}
+    decision = turn.decision
+    if turn.source == "striatum":
+        rec["striatum"] = offered
+    else:
+        rec["selector"] = offered
+        if turn.pool is not None:
+            decision = striatum_decide.decide(model, fv.values, turn.pool, now=now)
+            profile = turn.profile
+            if profile is None:
+                from aura.tiers import active_profile
+
+                profile = active_profile()
+            ctx = turn.precondition_ctx
+            if ctx is None:
+                from aura.executor.tool_presence import PreconditionContext
+
+                ctx = PreconditionContext(user_input=turn.situation.message, requester_role=turn.requester_role)
+            shadow, _ = striatum_decide.presence_for(decision, turn.pool, profile, ctx)
+            rec["striatum"] = striatum_decide.levels_of(shadow)
+    if decision is not None:
+        rec["decide_ms"] = round(decision.elapsed_ms, 3)
+        rec["scores"] = decision.top_scores()
+    called = _called_names(turn.calls)
+    rec["called"] = called
+    pool = {r.name: r for r in (turn.pool or ())}
+    registry = get_tool_registry()
+    names = set(called)
+    for side in ("selector", "striatum"):
+        for level in ("full", "stub"):
+            names.update((rec.get(side) or {}).get(level, ()))
+    tokens: dict[str, list[int]] = {}
+    for name in sorted(names):
+        record = pool.get(name) or registry.get(name)
+        if record is not None:
+            tokens[name] = list(offer_tokens(record))
+    rec["tokens"] = tokens
+    return rec
+
+
 async def learn_turn(turn: StriatumTurn | None, *, experience_id: Any = None) -> dict[str, Any] | None:
     """Featurize, label, update and save one owner turn. Post-response chain only.
 
@@ -311,6 +429,11 @@ async def learn_turn(turn: StriatumTurn | None, *, experience_id: Any = None) ->
             turn_trace.note_striatum(**record)
             return record
         now = get_clock().now()
+        try:
+            record["presence"] = _presence_record(turn, fv, model, now)
+        except Exception as exc:  # noqa: BLE001 - the shadow record never blocks learning
+            logger.warning("striatum: presence record failed (non-critical): %s", exc)
+            record["presence"] = {"source": turn.source, "fallback": turn.fallback, "error": type(exc).__name__}
         known = _ensure_channels(model, list(turn.levels) + [lb.channel for lb in labels], now)
         items = [(lb.channel, fv.values, lb.label, lb.lr_scale) for lb in labels if lb.channel in known]
         record["skipped"] = sum(1 for lb in labels if lb.channel not in known)

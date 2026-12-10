@@ -2893,11 +2893,68 @@ class Settings(BaseSettings):
 
     # P2-23: Striatum model and store. Nothing runs while striatum_mode is off.
     striatum_mode: str = Field(
-        default="off",
+        default="shadow",
         pattern="^(off|shadow|on)$",
         validation_alias="AURA_STRIATUM_MODE",
-        description="P2-23/P2-25: off | shadow | on. Off: the model is not loaded or used. "
-                    "P2-23 only loads the store on boot when not off; P2-25 owns shadow and on.",
+        description="P2-25: off | shadow | on. Off: the model is not loaded or used. Shadow (default): "
+                    "offered tools still come from select_tools; after the reply Striatum learns and "
+                    "computes the presence it would have chosen, both logged on the turn trace. On: "
+                    "Striatum decides presence (through build_presence) once it has "
+                    "striatum_on_min_updates updates and tool presence is on; select_tools otherwise. "
+                    "Switching to on is Mai's call.",
+    )
+    # P2-25: Striatum presence by expected value (plan 8.1) and the shadow metrics.
+    striatum_on_min_updates: int = Field(
+        default=50,
+        ge=0,
+        validation_alias="AURA_STRIATUM_ON_MIN_UPDATES",
+        description="P2-25: in on mode select_tools stays the selector until the model has this many updates.",
+    )
+    striatum_value_tokens: float = Field(
+        default=300.0,
+        gt=0.0,
+        validation_alias="AURA_STRIATUM_VALUE_TOKENS",
+        description="P2-25: worth in tokens of offering a tool that is needed; full when p x this exceeds "
+                    "the tool's schema tokens (builtins: median about 110, so full from p about 0.37; "
+                    "an untrained channel sits near p 0.27).",
+    )
+    striatum_stub_p_min: float = Field(
+        default=0.15,
+        ge=0.0,
+        le=1.0,
+        validation_alias="AURA_STRIATUM_STUB_P_MIN",
+        description="P2-25: below full, a tool with p at or above this is a stub.",
+    )
+    striatum_stub_std_min: float = Field(
+        default=2.5,
+        ge=0.0,
+        validation_alias="AURA_STRIATUM_STUB_STD_MIN",
+        description="P2-25: below full, a tool whose activation std is at or above this (uncertain, "
+                    "worth trying) is a stub; otherwise absent.",
+    )
+    striatum_sample: bool = Field(
+        default=True,
+        validation_alias="AURA_STRIATUM_SAMPLE",
+        description="P2-25: presence uses a Thompson sample (exploration). Off: the mean (deterministic).",
+    )
+    striatum_decide_budget_ms: float = Field(
+        default=5.0,
+        gt=0.0,
+        validation_alias="AURA_STRIATUM_DECIDE_BUDGET_MS",
+        description="P2-25: time budget of featurizing and scoring on the reply path (on mode); a turn "
+                    "over it is logged and marked on the trace. Shadow scores after the reply.",
+    )
+    striatum_metrics_days: int = Field(
+        default=14,
+        ge=1,
+        validation_alias="AURA_STRIATUM_METRICS_DAYS",
+        description="P2-25: days of turn traces the metrics command reads (rows of older days already "
+                    "in docs/metrics/striatum.md are kept).",
+    )
+    striatum_metrics_path: str = Field(
+        default="docs/metrics/striatum.md",
+        validation_alias="AURA_STRIATUM_METRICS_PATH",
+        description="P2-25: file the metrics command writes; a relative path is under the aura-app folder.",
     )
     striatum_lr: float = Field(
         default=0.5,

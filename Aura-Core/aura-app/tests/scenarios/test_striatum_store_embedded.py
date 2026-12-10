@@ -155,7 +155,8 @@ async def test_boot_load_follows_striatum_mode(db, monkeypatch):
     await StriatumStore(db).save(_trained())
     monkeypatch.setattr(striatum_store, "_model", None)
     monkeypatch.setattr(striatum_store, "_store", None)
-    assert type(settings).model_fields["striatum_mode"].default == "off"
+    # P2-25: shadow is the default (never on).
+    assert type(settings).model_fields["striatum_mode"].default == "shadow"
     monkeypatch.setattr(settings, "striatum_mode", "off")
     assert await striatum_store.load_on_boot() is None and striatum_store.get_model() is None
     monkeypatch.setattr(settings, "striatum_mode", "shadow")

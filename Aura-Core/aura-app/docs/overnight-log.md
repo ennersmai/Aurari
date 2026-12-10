@@ -3112,3 +3112,5 @@ TaskQueueService could not write to a database built from the real schema script
 - P2-24 Striatum learning in the post-response chain (owner turns only): Opus. Interrupted by the 5-hour limit, resumed, passed review.
 - FU-09 MCP sync on connect/disconnect/failed call: Sonnet. Passed review.
 - Full suite: 1995 passed, 4 skipped.
+- P2-25 Striatum shadow (default) and on mode, daily metrics: Opus. Supervisor fix: a function-local `from aura.tiers import active_profile` in _turn_pipeline caused UnboundLocalError on every tier-profiles turn (46 test failures); removed. Lesson added.
+- Full suite: 2014 passed, 4 skipped.

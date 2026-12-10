@@ -84,6 +84,40 @@ class ToolRecord:
             self.tags = [t for t in (self.risk, self.transport) if t]
 
 
+# P2-25: name -> (cache key, full tokens, stub tokens)
+_OFFER_TOKENS: dict[str, tuple[tuple, int, int]] = {}
+
+
+def offer_tokens(record: Any) -> tuple[int, int]:
+    """Estimated prompt tokens of a tool offered full and as a stub (P2-25).
+
+    Full: the JSON of ``{name, description, parameters}`` (the native tool
+    definition); stub: its ``name: one_line`` line. ``estimate_tokens`` is the
+    estimate the turn trace and the prompt budgets use. Cached per record
+    content, so a turn pays the JSON encoding once per tool.
+    """
+    import json
+
+    from aura.engines.recall.assembly import estimate_tokens
+
+    schema = getattr(record, "input_schema", None) or {}
+    key = (record.description, record.one_line, id(schema), len(schema))
+    hit = _OFFER_TOKENS.get(record.name)
+    if hit is not None and hit[0] == key:
+        return hit[1], hit[2]
+    try:
+        text = json.dumps(
+            {"name": record.name, "description": record.description, "parameters": schema},
+            ensure_ascii=False, sort_keys=True, default=str,
+        )
+    except (TypeError, ValueError):
+        text = f"{record.name} {record.description} {schema!r}"
+    full = estimate_tokens(text)
+    stub = estimate_tokens(f"{record.name}: {record.one_line}")
+    _OFFER_TOKENS[record.name] = (key, full, stub)
+    return full, stub
+
+
 def derive_one_line(description: str) -> str:
     """First sentence of ``description`` on one line, cut to the one-line limit."""
     limit = settings.tool_one_line_max_chars

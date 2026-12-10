@@ -232,6 +232,14 @@ def reset_singletons():
     
     import aura.engines.emotion.engine
     aura.engines.emotion.engine._emotion_engine = None
+
+    # P2-25: striatum_mode defaults to shadow, so turn tests may load or learn a
+    # Striatum model; never let it leak into the next test.
+    import aura.engines.striatum.learn
+    import aura.engines.striatum.store
+    aura.engines.striatum.store._model = None
+    aura.engines.striatum.store._store = None
+    aura.engines.striatum.learn.reset()
     
     yield
     
@@ -240,6 +248,9 @@ def reset_singletons():
     aura.db.client._db_client = None
     aura.engines.memory.manager._memory_manager = None
     aura.engines.emotion.engine._emotion_engine = None
+    aura.engines.striatum.store._model = None
+    aura.engines.striatum.store._store = None
+    aura.engines.striatum.learn.reset()
 
 
 # ===========================================================================
@@ -287,6 +298,11 @@ def turn_orchestrator(monkeypatch):
     from aura.models.goal import GoalContext
 
     orch = Orchestrator.__new__(Orchestrator)
+
+    # P2-25: striatum_mode defaults to shadow. Turn tests keep the pre-Striatum turn
+    # (their fake tool calls are not real call dicts); Striatum tests opt in.
+    from aura.config import settings as _settings
+    monkeypatch.setattr(_settings, "striatum_mode", "off")
 
     # --- bare instance attributes ------------------------------------------
     orch.logger = logging.getLogger("aura.orchestrator.test")

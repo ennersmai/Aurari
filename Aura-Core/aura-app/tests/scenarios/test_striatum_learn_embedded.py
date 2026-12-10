@@ -185,7 +185,7 @@ async def test_guest_turn_never_learns(turn_orchestrator, db, monkeypatch):
 
 async def test_mode_off_nothing_runs_and_turn_unchanged(turn_orchestrator, db, monkeypatch):
     orch = turn_orchestrator
-    assert settings.striatum_mode == "off"
+    monkeypatch.setattr(settings, "striatum_mode", "off")  # P2-25: the default is shadow
     _script(orch)
     off = await _turn(orch)
     off_calls = [(c.args, c.kwargs) for c in orch.llm_layers.l3_synthesis.call_args_list]
