@@ -242,3 +242,70 @@ DEFINE FIELD IF NOT EXISTS total_updates ON striatum_meta TYPE option<int>;
 DEFINE FIELD IF NOT EXISTS shared_last_decay_at ON striatum_meta TYPE option<datetime>;
 DEFINE FIELD IF NOT EXISTS version ON striatum_meta TYPE option<int>;
 DEFINE FIELD IF NOT EXISTS updated_at ON striatum_meta TYPE option<datetime>;
+
+-- Striatum dreaming (P2-26). striatum_example: one row per labelled owner turn (kind "turn":
+-- feature hashes and values, labels, called tools; never the message text) and one row per
+-- imagined situation (kind "imagined", imagined = true, deletable by channel). Turn rows are
+-- replayed once by the dream and kept striatum_example_retention_days for habit mining.
+DEFINE TABLE IF NOT EXISTS striatum_example SCHEMAFULL;
+DEFINE FIELD IF NOT EXISTS kind ON striatum_example TYPE string;
+DEFINE FIELD IF NOT EXISTS imagined ON striatum_example TYPE option<bool>;
+DEFINE FIELD IF NOT EXISTS channel ON striatum_example TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS fingerprint ON striatum_example TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS keys ON striatum_example TYPE option<array<int>>;
+DEFINE FIELD IF NOT EXISTS vals ON striatum_example TYPE option<array<float>>;
+DEFINE FIELD IF NOT EXISTS labels ON striatum_example TYPE option<array<object>> FLEXIBLE;
+DEFINE FIELD IF NOT EXISTS calls ON striatum_example TYPE option<array<string>>;
+DEFINE FIELD IF NOT EXISTS calls_ok ON striatum_example TYPE option<array<bool>>;
+DEFINE FIELD IF NOT EXISTS is_miss ON striatum_example TYPE option<bool>;
+DEFINE FIELD IF NOT EXISTS experience_id ON striatum_example TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS day ON striatum_example TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS created_at ON striatum_example TYPE option<datetime>;
+DEFINE FIELD IF NOT EXISTS replayed_at ON striatum_example TYPE option<datetime>;
+DEFINE INDEX IF NOT EXISTS striatum_example_kind_created ON striatum_example FIELDS kind, created_at;
+DEFINE INDEX IF NOT EXISTS striatum_example_channel ON striatum_example FIELDS channel;
+DEFINE INDEX IF NOT EXISTS striatum_example_experience ON striatum_example FIELDS experience_id;
+-- striatum_imagined: per channel, the descriptor fingerprint last warmed up (or baselined).
+DEFINE TABLE IF NOT EXISTS striatum_imagined SCHEMAFULL;
+DEFINE FIELD IF NOT EXISTS channel ON striatum_imagined TYPE string;
+DEFINE FIELD IF NOT EXISTS fingerprint ON striatum_imagined TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS state ON striatum_imagined TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS examples ON striatum_imagined TYPE option<int>;
+DEFINE FIELD IF NOT EXISTS updated_at ON striatum_imagined TYPE option<datetime>;
+DEFINE INDEX IF NOT EXISTS striatum_imagined_channel ON striatum_imagined FIELDS channel UNIQUE;
+-- striatum_habit: tool sequences proposed as macro skills on the agenda (each at most once).
+DEFINE TABLE IF NOT EXISTS striatum_habit SCHEMAFULL;
+DEFINE FIELD IF NOT EXISTS sequence ON striatum_habit TYPE array<string>;
+DEFINE FIELD IF NOT EXISTS count ON striatum_habit TYPE option<int>;
+DEFINE FIELD IF NOT EXISTS agenda_item ON striatum_habit TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS proposed_at ON striatum_habit TYPE option<datetime>;
+
+-- Learning library (P2-34). Concept cards are separate from personal memory: never in the
+-- memory tables. title_key is the lower-cased title (one card per title; a re-learn refreshes it).
+DEFINE TABLE IF NOT EXISTS concept_card SCHEMAFULL;
+DEFINE FIELD IF NOT EXISTS title ON concept_card TYPE string;
+DEFINE FIELD IF NOT EXISTS title_key ON concept_card TYPE string;
+DEFINE FIELD IF NOT EXISTS domain_tags ON concept_card TYPE option<array<string>>;
+DEFINE FIELD IF NOT EXISTS summary ON concept_card TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS key_rules ON concept_card TYPE option<array<string>>;
+DEFINE FIELD IF NOT EXISTS examples ON concept_card TYPE option<array<string>>;
+DEFINE FIELD IF NOT EXISTS pitfalls ON concept_card TYPE option<array<string>>;
+DEFINE FIELD IF NOT EXISTS sources ON concept_card TYPE option<array<string>>;
+DEFINE FIELD IF NOT EXISTS learned_at ON concept_card TYPE option<datetime>;
+DEFINE FIELD IF NOT EXISTS review_by ON concept_card TYPE option<datetime>;
+DEFINE FIELD IF NOT EXISTS confidence ON concept_card TYPE option<float>;
+DEFINE FIELD IF NOT EXISTS applied_count ON concept_card TYPE option<int>;
+DEFINE FIELD IF NOT EXISTS last_applied_at ON concept_card TYPE option<datetime>;
+DEFINE FIELD IF NOT EXISTS refresh_proposed_at ON concept_card TYPE option<datetime>;
+DEFINE FIELD IF NOT EXISTS unused_listed_at ON concept_card TYPE option<datetime>;
+DEFINE INDEX IF NOT EXISTS concept_card_title ON concept_card FIELDS title_key UNIQUE;
+-- library_pending: a learn research running as a task graph on Titan, distilled when it finishes.
+DEFINE TABLE IF NOT EXISTS library_pending SCHEMAFULL;
+DEFINE FIELD IF NOT EXISTS graph_id ON library_pending TYPE string;
+DEFINE FIELD IF NOT EXISTS topic ON library_pending TYPE string;
+DEFINE FIELD IF NOT EXISTS tags ON library_pending TYPE option<array<string>>;
+DEFINE FIELD IF NOT EXISTS status ON library_pending TYPE string;
+DEFINE FIELD IF NOT EXISTS created_at ON library_pending TYPE option<datetime>;
+DEFINE FIELD IF NOT EXISTS done_at ON library_pending TYPE option<datetime>;
+DEFINE FIELD IF NOT EXISTS cards ON library_pending TYPE option<array<string>>;
+DEFINE INDEX IF NOT EXISTS library_pending_status ON library_pending FIELDS status;

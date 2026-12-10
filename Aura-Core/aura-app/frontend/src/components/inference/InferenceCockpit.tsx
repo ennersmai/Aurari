@@ -154,9 +154,16 @@ function LayerBadge({
 
 // ─── Main Component ──────────────────────────────────────────────────────────
 
-export default function InferenceCockpit() {
+export interface InferenceCockpitProps {
+  /** Start expanded (the Dashboard Tiers section shows it open). */
+  defaultOpen?: boolean;
+  /** Hide the stack selector, LOCAL/SGLANG toggles and model row: the Dashboard has tier cards for the stack and Connections for local routing. */
+  hideRouting?: boolean;
+}
+
+export default function InferenceCockpit({ defaultOpen = false, hideRouting = false }: InferenceCockpitProps = {}) {
   const { config, activeModels, isLoading, isSaving, updateConfig, applyNow } = useInferenceConfig();
-  const [isOpen, setIsOpen] = useState(false);
+  const [isOpen, setIsOpen] = useState(defaultOpen);
 
   const vramRisk = getVRAMRisk(config.context_length);
   const vramStyle = VRAM_STYLES[vramRisk];
@@ -244,6 +251,7 @@ export default function InferenceCockpit() {
             <div className="px-4 pb-4 space-y-4 border-t border-white/[0.05] pt-3">
 
               {/* ── 1. Model Stack + Mode Routing ── */}
+              {!hideRouting && (<>
               <div className="space-y-2">
                 <div className="text-[9px] font-mono text-gray-600 tracking-wider">MODEL_STACK</div>
 
@@ -318,6 +326,7 @@ export default function InferenceCockpit() {
               </div>
 
               <div className="border-t border-white/[0.04]" />
+              </>)}
 
               {/* ── 2. Sampling Sliders ── */}
               <div className="space-y-3">

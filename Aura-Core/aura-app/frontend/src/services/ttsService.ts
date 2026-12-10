@@ -12,7 +12,7 @@
  *
  * The actual TTS integration lives inline in:
  *   - frontend/src/pages/chat.tsx          (generateAudioForSentence)
- *   - frontend/src/pages/mission-control.tsx
+ *   - frontend/src/components/dashboard/ (Dashboard; /mission-control is an alias)
  *
  * This file is kept as a reference for the legacy WebAudio scheduling
  * approach (PCM16 → Float32 → AudioBuffer → scheduled playback) in case

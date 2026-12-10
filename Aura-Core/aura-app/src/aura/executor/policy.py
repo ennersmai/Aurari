@@ -147,9 +147,14 @@ def risk_for_action(action: str) -> Risk:
       - read: read, glob, grep, list, ls, stat, cat, head, tail
       - write: edit, write, patch, create, mkdir, move, rename
       - execute: bash, shell, execute, run, command, python, node
-      - send: webfetch, websearch, fetch, http, network, api
+      - send: webfetch, websearch, fetch, http, network, api, playwright_* (FU-10)
     """
     action_lower = action.lower()
+
+    # FU-10: Playwright MCP browser tools ("playwright_<tool>", opencode.ai/docs/permissions)
+    # reach the network like webfetch, so they get the same class.
+    if action_lower.startswith("playwright_"):
+        return "send"
 
     # Send/network-style actions (check first to catch http verbs like post, get, put)
     if action_lower in (

@@ -163,6 +163,13 @@ DEFINE FIELD IF NOT EXISTS updated_at ON skill_doc TYPE datetime;
 DEFINE FIELD IF NOT EXISTS last_used_at ON skill_doc TYPE option<datetime>;
 DEFINE FIELD IF NOT EXISTS retired_at ON skill_doc TYPE option<datetime>;
 DEFINE FIELD IF NOT EXISTS flagged ON skill_doc TYPE option<string>;
+-- P2-35: standing reviewer skills. A code-change trigger (path globs and content
+-- patterns), the checklist the review must answer, and linked concept cards
+-- (card titles, or "tag:<tag>" for every card with that domain tag).
+DEFINE FIELD IF NOT EXISTS review_paths ON skill_doc TYPE option<array<string>>;
+DEFINE FIELD IF NOT EXISTS review_patterns ON skill_doc TYPE option<array<string>>;
+DEFINE FIELD IF NOT EXISTS review_checklist ON skill_doc TYPE option<array<string>>;
+DEFINE FIELD IF NOT EXISTS review_cards ON skill_doc TYPE option<array<string>>;
 DEFINE INDEX IF NOT EXISTS skill_doc_name ON skill_doc FIELDS name UNIQUE;
 DEFINE INDEX IF NOT EXISTS skill_doc_state ON skill_doc FIELDS state;
 

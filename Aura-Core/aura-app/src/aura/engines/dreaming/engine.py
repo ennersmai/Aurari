@@ -169,6 +169,17 @@ class DreamingEngine(BaseEngine):
             except Exception as e:
                 self.logger.error(f"Skill correction phase failed: {e}", exc_info=True)
 
+        # P2-26: Striatum replay, imagination warm-up and habit candidates.
+        if settings.striatum_mode != "off":
+            try:
+                await self._striatum_dream()
+            except Exception as e:
+                self.logger.error(f"Striatum dream phase failed: {e}", exc_info=True)
+
+        # P2-34: learning library review (refresh proposals, never-applied list).
+        if settings.library_enabled:
+            await self._library_review()
+
         # Phase 1: Tiered Pruning
         try:
             report.pruned = await self._tiered_pruning()
@@ -921,6 +932,18 @@ What did I learn? Extract a one-sentence rule or pattern from this trial-and-err
 
         count = await correct_cycle(self.db, client, get_embeddings_client())
         self.logger.info(f"[DREAM] Skill correction: proposed={count}")
+
+    async def _striatum_dream(self) -> dict:
+        """P2-26: Striatum replay, imagination warm-up and habit candidates (never raises)."""
+        from aura.engines.striatum.dream import run_dream
+
+        return await run_dream(self._llm_layers, db=self.db)
+
+    async def _library_review(self) -> dict:
+        """P2-34: distil finished learn research, propose card refreshes (never raises)."""
+        from aura.engines.library.review import run_dream as library_dream
+
+        return await library_dream(self._llm_layers, db=self.db)
 
     # =========================================================================
     # HELPERS

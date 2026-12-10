@@ -276,8 +276,9 @@ class ToolExecutor:
             arguments["_requester_role"] = requester_role
             # delegate_work reads the session scope here (G4-04a). Only that
             # tool gets it: other tools, MCP included, never see the object.
-            # find_capability (P2-19) needs it to apply the session's allowlist.
-            if session is not None and tool_name in ("delegate_work", "find_capability"):
+            # find_capability (P2-19) and load_skill (P2-20) need it to apply the
+            # session's allowlist to what they return or load.
+            if session is not None and tool_name in ("delegate_work", "find_capability", "load_skill"):
                 arguments["_session"] = session
             # plan_task reports into this conversation (P2-11); same reserved-key rule.
             # delegate_work links a passing task to the requesting turn (B1-03).

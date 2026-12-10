@@ -284,3 +284,22 @@ async def test_with_outcome_hook_composes_and_is_identity_when_off(monkeypatch):
     monkeypatch.setattr(settings, "striatum_mode", "off")
     assert learn.with_outcome_hook(other) is other
     assert learn.with_outcome_hook(None) is None
+
+
+def test_load_skill_is_a_meta_tool_like_find_capability():
+    """P2-20 added load_skill (always placed full): never a channel, label or recent tool."""
+    from aura.engines.striatum import decide
+    from aura.executor.tool_presence import LOAD_SKILL
+
+    assert LOAD_SKILL in learn.META_TOOLS and "find_capability" in learn.META_TOOLS
+    p = ToolPresence(full=[_rec("web_search"), _rec(LOAD_SKILL)], stubs=[_rec("write_file")])
+    assert learn.offered_levels([], p) == {"web_search": "full", "write_file": "stub"}
+    labels = learn.build_labels({"web_search": "full", LOAD_SKILL: "full"},
+                                [(LOAD_SKILL, True), ("web_search", True)])
+    assert [lb.channel for lb in labels] == ["web_search"]
+    learn._remember_recent("c9", [(LOAD_SKILL, True), ("read_file", True)])
+    assert list(learn._recent["c9"]) == [("read_file", True)]
+    model = StriatumModel(seed=0)
+    d = decide.decide(model, {1: 1.0}, [_rec("web_search"), _rec(LOAD_SKILL)], now=T0, sample=False)
+    assert LOAD_SKILL not in d.levels and not model.has_channel(LOAD_SKILL)
+    assert decide.levels_of(p) == {"full": ["web_search"], "stub": ["write_file"]}

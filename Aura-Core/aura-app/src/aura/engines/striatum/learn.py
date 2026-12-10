@@ -22,6 +22,9 @@ Flow of one turn (striatum_mode shadow or on; nothing here runs while it is off)
    the levels Striatum would choose (shadow: computed here, after the reply, with
    the pre-update weights; on: the levels it chose), the called tools and the
    offer tokens per tool. ``aura.engines.striatum.metrics`` reads these blocks.
+   After the updates it writes the turn's example row (P2-26,
+   ``examples.record_turn``: feature hashes, labels, called tools; no text) for
+   the dream's replay and habit mining.
 4. A later negative outcome for that turn (G5-03 correction or rephrase, or
    Mai's thumbs down) reaches :func:`on_outcome`, which relabels the turn's
    successful tools with ``striatum_label_failed``.
@@ -37,7 +40,8 @@ Labels (``settings.striatum_label_*``):
 
 A tool called several times in a turn is labelled once: succeeded when any call
 succeeded. ``find_capability`` is the miss mechanism, not a channel; it is never
-labelled and never enters the recent-tool features.
+labelled and never enters the recent-tool features. ``load_skill`` (P2-20, the skill
+loader) is a meta tool too and is treated the same (``META_TOOLS``).
 
 Only owner turns learn (D13 and the card): guest turns have restricted tools, so
 their labels would teach the wrong habits. Guest turns also never enter the
@@ -56,6 +60,7 @@ from zoneinfo import ZoneInfo
 from aura import turn_trace
 from aura.clock import get_clock
 from aura.config import settings
+from aura.executor.tool_presence import LOAD_SKILL
 from aura.engines.striatum.features import (
     TurnContext,
     descriptor_for_tool,
@@ -66,6 +71,9 @@ from aura.engines.striatum.features import (
 logger = logging.getLogger(__name__)
 
 FIND_CAPABILITY = "find_capability"
+# Meta tools (always placed by the presence builder): never channels, never labelled,
+# never in the recent-tool ring.
+META_TOOLS = frozenset((FIND_CAPABILITY, LOAD_SKILL))
 
 # conversation key -> last tools (name, succeeded), oldest first
 _recent: "OrderedDict[str, deque[tuple[str, bool]]]" = OrderedDict()
@@ -150,7 +158,8 @@ def offered_levels(offered_tools: Iterable[Any], presence: Any = None) -> dict[s
             name = getattr(r, "name", None)
             if isinstance(name, str):
                 levels[name] = "full"
-    levels.pop(FIND_CAPABILITY, None)
+    for meta in META_TOOLS:
+        levels.pop(meta, None)
     return levels
 
 
@@ -259,7 +268,7 @@ def build_labels(
     found_set = set(found)
     called: dict[str, bool] = {}
     for name, ok in calls:
-        if not isinstance(name, str) or name == FIND_CAPABILITY:
+        if not isinstance(name, str) or name in META_TOOLS:
             continue
         called[name] = called.get(name, False) or bool(ok)
     out: list[Label] = []
@@ -274,7 +283,7 @@ def build_labels(
         else:
             out.append(Label(name, level, "success", s.striatum_label_success, 1.0))
     for name in sorted(levels):
-        if levels[name] == "full" and name not in called:
+        if levels[name] == "full" and name not in called and name not in META_TOOLS:
             out.append(Label(name, "full", "unused", s.striatum_label_unused, 1.0))
     return out
 
@@ -288,7 +297,7 @@ def _remember_recent(key: str, calls: Sequence[tuple[str, bool]]) -> None:
     else:
         _recent.move_to_end(key)
     for name, ok in calls:
-        if isinstance(name, str) and name != FIND_CAPABILITY:
+        if isinstance(name, str) and name not in META_TOOLS:
             ring.append((name, bool(ok)))
 
 
@@ -345,7 +354,7 @@ async def _apply(model: Any, store: Any, items: list[tuple[str, Any, float, floa
 def _called_names(calls: Sequence[tuple[str, bool]]) -> list[str]:
     out: list[str] = []
     for name, _ in calls:
-        if isinstance(name, str) and name != FIND_CAPABILITY and name not in out:
+        if isinstance(name, str) and name not in META_TOOLS and name not in out:
             out.append(name)
     return out
 
@@ -438,7 +447,16 @@ async def learn_turn(turn: StriatumTurn | None, *, experience_id: Any = None) ->
         items = [(lb.channel, fv.values, lb.label, lb.lr_scale) for lb in labels if lb.channel in known]
         record["skipped"] = sum(1 for lb in labels if lb.channel not in known)
         record["updates"] = await _apply(model, store, items, now)
-        _remember_learned(experience_id if isinstance(experience_id, str) else None, fv.values, labels)
+        eid = experience_id if isinstance(experience_id, str) else None
+        _remember_learned(eid, fv.values, labels)
+        if labels:
+            # P2-26: the dream replays this turn and mines its tool sequence (no message text).
+            try:
+                from aura.engines.striatum import examples as striatum_examples
+
+                await striatum_examples.record_turn(fv.values, labels, calls, experience_id=eid, now=now)
+            except Exception as exc:  # noqa: BLE001 - the example row never blocks learning
+                logger.warning("striatum: example row failed (non-critical): %s", exc)
         turn_trace.note_striatum(**record)
         return record
     except Exception as exc:  # noqa: BLE001 - learning never affects a turn
@@ -465,6 +483,12 @@ async def on_outcome(experience_id: str, signal: str) -> None:
         label = settings.striatum_label_failed
         items = [(name, x, label, 1.0) for name in channels if model.has_channel(name)]
         n = await _apply(model, store, items, get_clock().now())
+        try:
+            from aura.engines.striatum import examples as striatum_examples
+
+            await striatum_examples.relabel(experience_id, channels, label)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("striatum: example relabel failed (non-critical): %s", exc)
         turn_trace.note_striatum(corrections=[
             {"tool": name, "label": round(label, 4)} for name, _, _, _ in items
         ], corrections_applied=n)

@@ -3,7 +3,8 @@
 Always offered at full presence while ``tool_presence_enabled`` is on. A keyword
 and trigram match over the name, one-liner and tags of every tool and skill the
 requester may use. No model call. Returns the top names with their one-liners;
-the tools among them become full for the next round of the turn.
+the tools among them become full for the next round of the turn, and with
+skill presence on (P2-20) the skills among them are loadable with load_skill.
 
 Permission (D13): only tools that pass the executor's own gates
 (``call_refusal``: role, tier, session) and are visible in the registry (flag
@@ -118,8 +119,18 @@ async def allowed_skills(requester_role: str, session: Any = None) -> list[Capab
     from aura.engines.learning.skill_index import live_stubs, selection_enabled
     from aura.executor.tool_executor import call_refusal
 
-    if not selection_enabled() or requester_role != "owner":
+    if requester_role != "owner":
         return []
+    cards: list[Capability] = []
+    if settings.library_enabled:  # P2-34: library cards are found like skills
+        try:
+            from aura.engines.library.search import card_descriptors
+
+            cards = [Capability("skill", d.name, d.one_line, d.tags) for d in await card_descriptors()]
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("find_capability: library unavailable (%s)", exc)
+    if not selection_enabled():
+        return cards
 
     def tool_ok(name: str) -> bool:
         return call_refusal(name, requester_role=requester_role, session=session) is None
@@ -128,8 +139,8 @@ async def allowed_skills(requester_role: str, session: Any = None) -> list[Capab
         stubs = await live_stubs(tool_allowed=tool_ok)
     except Exception as exc:  # noqa: BLE001 - no skills is a valid answer
         logger.warning("find_capability: skills unavailable (%s)", exc)
-        return []
-    return [Capability("skill", s.name, s.one_line, tuple(s.tags)) for s in stubs]
+        return cards
+    return [Capability("skill", s.name, s.one_line, tuple(s.tags)) for s in stubs] + cards
 
 
 async def find(need: str, *, requester_role: str, session: Any = None) -> list[Capability]:
@@ -169,4 +180,7 @@ async def run(arguments: Dict[str, Any]) -> Dict[str, Any]:
             "Matches (call a tool by name; its full schema is loaded for your next step):\n"
             + "\n".join(lines)
         )
+        # P2-20: the skills found are loadable (they passed the same gates as load_skill).
+        if tool_presence.skill_presence_on() and any(c.kind == "skill" for c in found):
+            text += "\nTo follow a skill, call load_skill with its name; its instructions are loaded."
     return {"status": "OK", "success": True, "result": text}

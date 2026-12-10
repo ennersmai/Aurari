@@ -1,4 +1,5 @@
-"""FU-05: seed the built-in skill documents (Council, Diverge, Crystallize) at startup."""
+"""FU-05: seed the built-in skill documents (Council, Diverge, Crystallize and, P2-35,
+security review) at startup."""
 
 from __future__ import annotations
 
@@ -16,12 +17,15 @@ async def seed_all(store: Any) -> list[str]:
     Returns the names of the skills that were seeded (or already present).
     """
     from aura.engines.goal import crystallize
+    from aura.engines.learning import review_skills
     from aura.tools import council, diverge
 
     plan = [
         ("council", bool(settings.council_enabled), council.seed_council_skill),
         ("diverge", bool(settings.diverge_enabled), diverge.seed_diverge_skill),
         ("crystallize", bool(settings.goals_v3_enabled), crystallize.seed_crystallize_skill),
+        ("security review", bool(settings.review_triggers_enabled),
+         review_skills.seed_security_review_skill),
     ]
     seeded: list[str] = []
     for name, enabled, seed in plan:

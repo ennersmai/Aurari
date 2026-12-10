@@ -28,10 +28,12 @@ def test_round_trip(env):
     assert data["active_index"] == 2
     assert [t["name"] for t in data["tiers"]] == ["lean", "core", "titan"]
     assert data["tiers"][2]["overrides"] == {}
+    assert data["tiers"][2]["defaults"]["tools_offered_max"] == 10
     assert set(data["tiers"][0]["models"]) == {"l1", "l2", "l3", "l4", "l5"}
     r = client.post("/system/tiers/2", json={"tools_offered_max": 12})
     assert r.status_code == 200
     again = client.get("/system/tiers").json()["tiers"][2]
+    assert again["defaults"]["tools_offered_max"] == 10  # defaults ignore overrides (tick marks)
     assert again["overrides"] == {"tools_offered_max": 12}
     assert again["profile"]["tools_offered_max"] == 12
     assert again["profile"]["name"] == "titan"

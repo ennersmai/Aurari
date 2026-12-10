@@ -16,8 +16,8 @@ from aura.connections.opencode_client import OPENCODE_CLIENT_ENDPOINTS
 
 def load_openapi_spec() -> dict:
     """Load the OpenCode OpenAPI spec."""
-    spec_path = Path(__file__).parent.parent.parent / "docs" / "opencode" / "openapi-v2.3.2.json"
-    with open(spec_path, "r") as f:
+    spec_path = Path(__file__).parent.parent.parent / "docs" / "opencode" / "openapi-v2.5.1.json"
+    with open(spec_path, "r", encoding="utf-8") as f:
         return json.load(f)
 
 

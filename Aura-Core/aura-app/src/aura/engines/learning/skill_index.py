@@ -22,6 +22,8 @@ approved it (it is live only with ``approved_at``).
 P2-20 hooks: ``candidates``, ``SkillStub``, ``render_index`` and ``load_body``
 are the pieces a shared presence budget can place at ``full``, ``stub`` or
 ``absent``; ``select_for_turn`` returns the stubs and the body separately.
+P2-20 uses them in ``presence_offers`` (the turn's skills for the shared pool,
+only the sampled one with a body) and ``loadable`` (the load_skill check).
 """
 
 from __future__ import annotations
@@ -289,3 +291,100 @@ async def select_for_turn(
             result.chosen_name = cand.doc.name
             result.body = arm.body
     return result
+
+
+# ---------------------------------------------------------------- P2-20 presence
+
+
+def offer_score(similarity: float, version: SkillVersion) -> float:
+    """A skill's score in the shared pool, on select_tools' scale (P2-20):
+    cosine plus ``tool_selection_success_weight`` x success rate (0.5 under 3 uses)."""
+    rate = version.successes / version.attempts if version.attempts >= 3 else 0.5
+    return similarity + settings.tool_selection_success_weight * rate
+
+
+async def presence_offers(
+    store: SkillStore,
+    request_text: str,
+    requester_role: str,
+    rng: random.Random,
+    *,
+    tool_allowed: Callable[[str], bool],
+    embed: Callable[[str], Awaitable[Any]] | None = None,
+    request_embedding: list[float] | None = None,
+) -> list[Any]:
+    """The turn's skills for the shared presence pool, best score first (P2-20).
+
+    The same candidates, live rule, tool filter and sampler as
+    :func:`select_for_turn`: at most ``skill_index_max`` skills, each with its
+    active version; the sampled (chosen) skill carries the sampled arm and its
+    body, so only it may be full. Empty for a non-owner or without an embedding.
+    """
+    from aura.executor.tool_presence import SkillOffer
+
+    if not selection_enabled() or requester_role != "owner":
+        return []
+    if request_embedding is None:
+        if embed is None:
+            return []
+        request_embedding = await _request_embedding(request_text, embed)
+        if request_embedding is None:
+            return []
+    cands = await candidates(request_embedding, store)
+    picked = choose_skill(cands, rng, tool_allowed)
+    offers: list[SkillOffer] = []
+    for cand in cands:
+        if len(offers) >= settings.skill_index_max:
+            break
+        stub = _stub(cand, tool_allowed)
+        if stub is None:
+            continue
+        version = cand.versions[stub.version]
+        body = ""
+        if picked is not None and picked[0] is cand and picked[1].body:
+            version, body = picked[1], picked[1].body
+        offers.append(
+            SkillOffer(
+                name=stub.name,
+                one_line=stub.one_line,
+                doc_id=cand.doc.id,
+                version=version.version,
+                score=offer_score(cand.similarity, version),
+                body=body,
+                tags=tuple(stub.tags),
+            )
+        )
+    offers.sort(key=lambda o: (-o.score, o.name))
+    return offers
+
+
+async def loadable(
+    name: str, tool_allowed: Callable[[str], bool], store: SkillStore | None = None
+) -> tuple[Any, str | None]:
+    """``(SkillOffer, None)`` for a live skill whose active version's tools are all
+    allowed, else ``(None, reason)`` (load_skill, P2-20). Reasons: ``unknown``,
+    ``not_live``, ``tool_not_allowed``. The caller checks the requester's role."""
+    from aura.executor.tool_presence import SkillOffer
+
+    store = store or SkillStore()
+    doc = await store.get_doc(name)
+    if doc is None:
+        return None, "unknown"
+    if doc.state == "retired" or doc.active_version is None:
+        return None, "not_live"
+    ver = await store.get_version(doc.id, doc.active_version)
+    if ver is None or ver.rejected or ver.approved_at is None or not ver.body:
+        return None, "not_live"
+    if not all(tool_allowed(t) for t in ver.tools):
+        return None, "tool_not_allowed"
+    return (
+        SkillOffer(
+            name=doc.name,
+            one_line=_one_line(doc.when_to_use),
+            doc_id=doc.id,
+            version=ver.version,
+            body=ver.body,
+            tags=tuple(doc.tags),
+        ),
+        None,
+    )

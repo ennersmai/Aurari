@@ -3,9 +3,8 @@
 import { useState, useEffect, useCallback } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
-  Cpu, Cloud, ChevronDown, ChevronUp, RefreshCw, Download,
-  Zap, Brain, MessageSquare, Heart, FileJson, CheckCircle2,
-  XCircle, Loader2, Monitor, Globe, ArrowLeftRight, Mic
+  Cpu, ChevronDown, ChevronUp, RefreshCw, Download, CheckCircle2,
+  XCircle, Loader2, Monitor, Globe, Mic
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { API_BASE_URL } from '@/config';
@@ -26,12 +25,6 @@ interface OllamaModel {
   };
 }
 
-interface LayerConfig {
-  model: string;
-  provider: 'local' | 'cloud';
-  role: string;
-}
-
 interface AIProviderStatus {
   ollama_available: boolean;
   ollama_url: string;
@@ -43,45 +36,8 @@ interface AIProviderStatus {
   tts_provider: string;
   local_llm_enabled: boolean;
   fallback_to_cloud: boolean;
-  layers: Record<string, LayerConfig>;
+  layers?: Record<string, unknown>;
 }
-
-// ============================================================================
-// LAYER METADATA
-// ============================================================================
-
-const LAYER_META: Record<string, { icon: React.ReactNode; color: string; bgColor: string; borderColor: string }> = {
-  l1: {
-    icon: <Zap size={14} />,
-    color: 'text-yellow-400',
-    bgColor: 'bg-yellow-900/20',
-    borderColor: 'border-yellow-900/50',
-  },
-  l2: {
-    icon: <Brain size={14} />,
-    color: 'text-blue-400',
-    bgColor: 'bg-blue-900/20',
-    borderColor: 'border-blue-900/50',
-  },
-  l3: {
-    icon: <MessageSquare size={14} />,
-    color: 'text-green-400',
-    bgColor: 'bg-green-900/20',
-    borderColor: 'border-green-900/50',
-  },
-  l4: {
-    icon: <Heart size={14} />,
-    color: 'text-pink-400',
-    bgColor: 'bg-pink-900/20',
-    borderColor: 'border-pink-900/50',
-  },
-  l5: {
-    icon: <FileJson size={14} />,
-    color: 'text-cyan-400',
-    bgColor: 'bg-cyan-900/20',
-    borderColor: 'border-cyan-900/50',
-  },
-};
 
 // Popular local models for quick selection
 const SUGGESTED_LOCAL_MODELS = [
@@ -99,14 +55,11 @@ const SUGGESTED_LOCAL_MODELS = [
 // COMPONENT
 // ============================================================================
 
-export default function AIProviderPanel() {
-  const [isExpanded, setIsExpanded] = useState(false);
+export default function AIProviderPanel({ defaultOpen = false }: { defaultOpen?: boolean }) {
+  const [isExpanded, setIsExpanded] = useState(defaultOpen);
   const [status, setStatus] = useState<AIProviderStatus | null>(null);
   const [loading, setLoading] = useState(false);
   const [pullingModel, setPullingModel] = useState<string | null>(null);
-  const [editingLayer, setEditingLayer] = useState<string | null>(null);
-  const [customModel, setCustomModel] = useState('');
-  const [switchSuccess, setSwitchSuccess] = useState<string | null>(null);
 
   // Fetch AI provider status
   const fetchStatus = useCallback(async () => {
@@ -146,24 +99,6 @@ export default function AIProviderPanel() {
       console.error('Failed to pull model:', err);
     } finally {
       setPullingModel(null);
-    }
-  };
-
-  // Switch a layer's model
-  const handleSwitchLayer = async (layer: string, provider: 'local' | 'cloud', model: string) => {
-    try {
-      const res = await fetch(`${API_BASE_URL}/local-ai/layer/config`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ layer, provider, model }),
-      });
-      if (res.ok) {
-        setSwitchSuccess(layer);
-        setTimeout(() => setSwitchSuccess(null), 2000);
-        await fetchStatus();
-      }
-    } catch (err) {
-      console.error('Failed to switch layer:', err);
     }
   };
 
@@ -268,164 +203,6 @@ export default function AIProviderPanel() {
                 >
                   <RefreshCw size={12} className={cn("text-cyan-400", loading && "animate-spin")} />
                 </button>
-              </div>
-
-              {/* === COGNITIVE LAYER ROUTING === */}
-              <div className="space-y-2">
-                <div className="flex items-center gap-2 mb-3">
-                  <ArrowLeftRight size={14} className="text-cyan-400" />
-                  <span className="font-mono text-xs text-cyan-400">LAYER_ROUTING</span>
-                  <span className="text-[9px] text-gray-500 font-mono">Click a layer to switch provider</span>
-                </div>
-
-                {status?.layers && Object.entries(status.layers).map(([layerKey, layerConfig]) => {
-                  const meta = LAYER_META[layerKey];
-                  const isLocal = layerConfig.provider === 'local';
-                  const isEditing = editingLayer === layerKey;
-
-                  return (
-                    <motion.div
-                      key={layerKey}
-                      layout
-                      className={cn(
-                        "rounded-lg border p-3 transition-all",
-                        meta.bgColor, meta.borderColor,
-                        switchSuccess === layerKey && "ring-2 ring-green-500/50"
-                      )}
-                    >
-                      {/* Layer Header */}
-                      <div className="flex items-center justify-between">
-                        <div className="flex items-center gap-2">
-                          <span className={meta.color}>{meta.icon}</span>
-                          <span className={cn("font-mono text-xs font-bold", meta.color)}>
-                            {layerKey.toUpperCase()}
-                          </span>
-                          <span className="text-[10px] text-gray-500 font-mono">
-                            {layerConfig.role}
-                          </span>
-                        </div>
-                        <div className="flex items-center gap-2">
-                          {/* Provider Badge */}
-                          <span className={cn(
-                            "text-[9px] font-mono px-2 py-0.5 rounded border flex items-center gap-1",
-                            isLocal
-                              ? "bg-green-900/40 border-green-700/50 text-green-300"
-                              : "bg-blue-900/40 border-blue-700/50 text-blue-300"
-                          )}>
-                            {isLocal ? <Monitor size={8} /> : <Cloud size={8} />}
-                            {isLocal ? 'LOCAL' : 'CLOUD'}
-                          </span>
-                          {switchSuccess === layerKey && (
-                            <CheckCircle2 size={14} className="text-green-400" />
-                          )}
-                          <button
-                            onClick={() => setEditingLayer(isEditing ? null : layerKey)}
-                            className={cn(
-                              "text-[10px] font-mono px-2 py-1 rounded border transition-colors",
-                              isEditing
-                                ? "bg-cyan-900/30 border-cyan-700/50 text-cyan-300"
-                                : "border-gray-700/50 text-gray-400 hover:bg-gray-900/30"
-                            )}
-                          >
-                            SWITCH
-                          </button>
-                        </div>
-                      </div>
-
-                      {/* Current Model */}
-                      <div className="mt-1.5 text-[10px] font-mono text-gray-400">
-                        MODEL: <span className="text-gray-200">{layerConfig.model}</span>
-                      </div>
-
-                      {/* Edit Panel */}
-                      <AnimatePresence>
-                        {isEditing && (
-                          <motion.div
-                            initial={{ height: 0, opacity: 0 }}
-                            animate={{ height: 'auto', opacity: 1 }}
-                            exit={{ height: 0, opacity: 0 }}
-                            className="mt-3 pt-3 border-t border-gray-800 space-y-2"
-                          >
-                            {/* Local Models (from Ollama) */}
-                            {status?.ollama_available && localModelNames.length > 0 && (
-                              <div>
-                                <span className="text-[9px] font-mono text-green-400 mb-1 block">
-                                  LOCAL MODELS (Ollama):
-                                </span>
-                                <div className="flex flex-wrap gap-1">
-                                  {localModelNames.map(name => (
-                                    <button
-                                      key={name}
-                                      onClick={() => handleSwitchLayer(layerKey, 'local', name)}
-                                      className={cn(
-                                        "text-[9px] font-mono px-2 py-1 rounded border transition-colors",
-                                        layerConfig.model === `local/${name}`
-                                          ? "bg-green-900/40 border-green-600 text-green-300"
-                                          : "border-gray-700 text-gray-400 hover:bg-green-900/20 hover:text-green-300"
-                                      )}
-                                    >
-                                      <Monitor size={8} className="inline mr-1" />
-                                      {name}
-                                    </button>
-                                  ))}
-                                </div>
-                              </div>
-                            )}
-
-                            {/* Custom model input */}
-                            <div className="flex gap-2">
-                              <input
-                                type="text"
-                                value={customModel}
-                                onChange={(e) => setCustomModel(e.target.value)}
-                                placeholder="cloud/model-name or local-model"
-                                className="flex-1 bg-black/50 border border-gray-700 rounded px-2 py-1 text-[10px] font-mono text-gray-300 placeholder-gray-600 focus:outline-none focus:border-cyan-500"
-                              />
-                              <button
-                                onClick={() => {
-                                  if (customModel.trim()) {
-                                    const isLocalInput = customModel.startsWith('local/') || localModelNames.includes(customModel);
-                                    const provider = isLocalInput ? 'local' : 'cloud';
-                                    const model = customModel.startsWith('local/') ? customModel.slice(6) : customModel;
-                                    handleSwitchLayer(layerKey, provider, model);
-                                    setCustomModel('');
-                                    setEditingLayer(null);
-                                  }
-                                }}
-                                disabled={!customModel.trim()}
-                                className="text-[9px] font-mono px-3 py-1 rounded border border-cyan-700/50 bg-cyan-900/20 text-cyan-300 hover:bg-cyan-900/40 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
-                              >
-                                SET
-                              </button>
-                            </div>
-
-                            {/* Revert to cloud */}
-                            {isLocal && (
-                              <button
-                                onClick={() => {
-                                  // Revert to original cloud model for this layer
-                                  const cloudDefaults: Record<string, string> = {
-                                    l1: 'mistralai/mistral-large-2512',
-                                    l2: 'moonshotai/kimi-k2-0905',
-                                    l3: 'x-ai/grok-4.3',
-                                    l4: 'qwen/qwen-2.5-72b-instruct',
-                                    l5: 'minimax/minimax-01',
-                                  };
-                                  handleSwitchLayer(layerKey, 'cloud', cloudDefaults[layerKey] || '');
-                                  setEditingLayer(null);
-                                }}
-                                className="text-[9px] font-mono px-2 py-1 rounded border border-blue-700/50 bg-blue-900/20 text-blue-300 hover:bg-blue-900/40 transition-colors"
-                              >
-                                <Cloud size={8} className="inline mr-1" />
-                                REVERT TO CLOUD
-                              </button>
-                            )}
-                          </motion.div>
-                        )}
-                      </AnimatePresence>
-                    </motion.div>
-                  );
-                })}
               </div>
 
               {/* === MODEL LIBRARY === */}

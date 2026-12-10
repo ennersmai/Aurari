@@ -215,8 +215,8 @@ function DomainBar({
 // MAIN PANEL
 // ============================================================================
 
-export default function MemoryIntrospectionPanel() {
-  const [collapsed, setCollapsed] = useState(false);
+export default function MemoryIntrospectionPanel({ defaultCollapsed = false }: { defaultCollapsed?: boolean }) {
+  const [collapsed, setCollapsed] = useState(defaultCollapsed);
   const [data, setData] = useState<MemoryIntrospectionData | null>(null);
   const [loading, setLoading] = useState(false);
   const [dreaming, setDreaming] = useState(false);

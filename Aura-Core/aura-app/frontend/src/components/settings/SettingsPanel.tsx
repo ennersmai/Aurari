@@ -6,9 +6,9 @@ import { Settings, ChevronDown, ChevronUp, User, Layers, Save, RotateCcw } from 
 import { useSettings } from '@/contexts/SettingsContext';
 import { cn } from '@/lib/utils';
 
-export default function SettingsPanel() {
+export default function SettingsPanel({ defaultOpen = false }: { defaultOpen?: boolean }) {
   const { settings, updateSettings, resetSettings } = useSettings();
-  const [isExpanded, setIsExpanded] = useState(false);
+  const [isExpanded, setIsExpanded] = useState(defaultOpen);
   const [isDirty, setIsDirty] = useState(false);
 
   // Local state for inputs (before save)

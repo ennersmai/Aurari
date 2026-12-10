@@ -231,11 +231,12 @@ class TestWriteConfig:
             with open(config_path, "r", encoding="utf-8") as f:
                 config = json.load(f)
 
-            # Check top-level keys
-            assert set(config.keys()) == {"provider", "agents"}
+            # Check top-level keys (FU-10: global permissions, automations off, browser MCP)
+            assert set(config.keys()) == {"provider", "agents", "permissions", "automations", "mcp"}
 
-            # Check provider
-            provider = config["provider"]
+            # Check provider: keyed by provider id "sluice" (agents use "sluice/<model>")
+            assert set(config["provider"].keys()) == {"sluice"}
+            provider = config["provider"]["sluice"]
             assert provider["npm"] == "@ai-sdk/openai-compatible"
             assert provider["name"] == "Sluice"
             assert "options" in provider

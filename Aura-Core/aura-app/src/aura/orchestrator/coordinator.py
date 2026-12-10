@@ -33,6 +33,7 @@ from aura.engines.recall.assembly import estimate_tokens
 from aura.engines.recall.models import ContextPacket, RecallRequest
 from aura.engines.reflection.engine import ReflectionEngine
 from aura.executor.tool_executor import ToolExecutor
+from aura.executor.tool_presence import skill_presence_on
 from aura.executor.tool_registry import get_tool_registry
 from aura.llm.layers import LLMLayers, SynthesisContext
 from aura.llm.tool_calls import ModelTurn
@@ -755,14 +756,14 @@ Constraints:
     @staticmethod
     def _presence_selection_args(tier_args: dict, profile: Any) -> dict:
         """select_tools arguments under tool presence (P2-19): rank up to full + stub
-        tools; find_capability is placed by presence, never ranked."""
-        from aura.executor.tool_presence import FIND_CAPABILITY
+        tools; find_capability (and load_skill, P2-20) are placed by presence, never ranked."""
+        from aura.executor.tool_presence import PLACED
         from aura.tiers import active_profile
 
         prof = profile or active_profile()
         args = dict(tier_args)
         args["top_k"] = prof.full_tools_max + prof.stub_tools_max
-        args["exclude"] = set(args.get("exclude", ())) | {FIND_CAPABILITY}
+        args["exclude"] = set(args.get("exclude", ())) | set(PLACED)
         return args
 
     @staticmethod
@@ -842,6 +843,8 @@ Constraints:
     def _apply_tool_presence(
         self, ctx: "TurnContext", user_input: str, requester_role: str, profile: Any, tier_args: dict,
         stub_only: Any = (),
+        skills: list | None = None,
+        tool_scores: dict | None = None,
     ) -> int:
         """Split the ranked tools into full, stub and absent (P2-19). No model call.
         Returns the number of preconditions skipped for the time budget.
@@ -849,6 +852,8 @@ Constraints:
         The pool is :meth:`_presence_pool`. ``ctx.offered_tools`` becomes the full
         list, which upgrades and find_capability promotions extend in place.
         ``stub_only``: tools Striatum ranked at stub level (P2-25, on mode).
+        ``skills``: the turn's skill offers for the shared pool (P2-20; None: off),
+        ``tool_scores``: select_tools' scores the skills are merged by.
         """
         from aura.executor.tool_presence import build_presence
         from aura.tiers import active_profile
@@ -865,10 +870,96 @@ Constraints:
             prof,
             self._precondition_ctx(ctx, user_input, requester_role, prof),
             stub_only=stub_only,
+            skills=skills,
+            tool_scores=tool_scores,
         )
         ctx.presence = presence
         ctx.offered_tools = presence.full
         return skipped
+
+    async def _skill_offers(
+        self, ctx: "TurnContext", user_input: str, requester_role: str
+    ) -> list | None:
+        """The turn's skills for the shared presence pool (P2-20). No model call.
+
+        A skill is offered only when every tool its version needs passes the
+        executor's ``call_refusal`` (role, tier, session). None on failure: the
+        turn then runs with tool-only presence and today's skill selection.
+        """
+        try:
+            import random
+
+            from aura.engines.learning.skill_index import presence_offers
+            from aura.engines.learning.skill_store import SkillStore
+            from aura.executor.tool_executor import call_refusal
+            from aura.llm.embeddings import get_embeddings_client
+
+            session = ctx.session
+
+            def tool_allowed(name: str) -> bool:
+                return call_refusal(name, requester_role=requester_role, session=session) is None
+
+            offers = await presence_offers(
+                SkillStore(self.db),
+                user_input,
+                requester_role,
+                random.Random(),
+                tool_allowed=tool_allowed,
+                embed=get_embeddings_client().embed,
+            )
+            if settings.library_enabled:
+                # P2-34: library cards share the pool like skills (keyword match, no model call).
+                from aura.engines.library.search import card_offers as library_card_offers
+                from aura.engines.library.store import CardStore
+
+                offers = sorted(
+                    [*offers, *await library_card_offers(user_input, requester_role, CardStore(self.db))],
+                    key=lambda o: (-o.score, o.name),
+                )
+            return offers
+        except Exception as e:
+            self.logger.warning(f"Skill offers failed, skills as before (non-critical): {e}")
+            return None
+
+    @staticmethod
+    def _skills_from_presence(ctx: "TurnContext") -> None:
+        """Mirror the presence's skills into the turn context (P2-20): the stub index,
+        the full skills (attribution, G5-04) and the synthesis context."""
+        presence = ctx.presence
+        ctx.skill_index = presence.skill_index_text() or None
+        ctx.skill_body = None
+        ctx.skill_name = None
+        ctx.chosen_skills = presence.chosen_skills()
+        sc = ctx.synthesis_context
+        sc.skill_index, sc.skill_body, sc.skill_name = ctx.skill_index, None, None
+        sc.skills_in_use = presence.skills_in_use()
+
+    @staticmethod
+    def _round_skill_kwargs(ctx: "TurnContext", final: bool) -> dict:
+        """Skill fields of one L3 round. Under skill presence (P2-20) they are read
+        from the presence each round, so a load_skill shows from the next round."""
+        presence = ctx.presence
+        if presence is not None and presence.skills_on:
+            index = presence.skill_index_text()
+            return {
+                "skill_index": index if index and not final else None,
+                "skills_in_use": presence.skills_in_use(),
+            }
+        return {
+            "skill_index": ctx.skill_index,
+            "skill_body": ctx.skill_body,
+            "skill_name": ctx.skill_name,
+        }
+
+    @staticmethod
+    def _collect_turn_tools(ctx: "TurnContext") -> bool:
+        """Whether the tool loop reports executed tools back to the turn."""
+        return bool(
+            settings.emotion_appraisal_enabled
+            or ctx.chosen_skills
+            or ctx.striatum is not None
+            or (ctx.presence is not None and ctx.presence.skills_on)
+        )
 
     async def _select_skills(
         self, ctx: "TurnContext", user_input: str, requester_role: str, profile: Any
@@ -1921,9 +2012,7 @@ Constraints:
                 ),
                 venue=ctx.venue,
                 prompt_notes=ctx.prompt_notes,
-                skill_index=ctx.skill_index,
-                skill_body=ctx.skill_body,
-                skill_name=ctx.skill_name,
+                **self._round_skill_kwargs(ctx, final),
                 history_summary=ctx.history_summary,
                 history_floor_messages=ctx.history_floor_messages,
                 route=ctx.route,
@@ -1996,11 +2085,7 @@ Constraints:
             session=ctx.session,
             conversation_id=ctx.conversation_id,
             seed_results=seed,
-            on_tool_result=(
-                _on_tool_result
-                if settings.emotion_appraisal_enabled or ctx.chosen_skills or ctx.striatum is not None
-                else None
-            ),
+            on_tool_result=_on_tool_result if self._collect_turn_tools(ctx) else None,
             turn_budget_seconds=ctx.tier_profile.turn_budget_seconds if ctx.tier_profile else None,
             turn_budget_usd=ctx.tier_profile.turn_budget_usd if ctx.tier_profile else None,
             generate_final=_final,
@@ -2092,9 +2177,7 @@ Constraints:
                 ),
                 venue=ctx.venue,
                 prompt_notes=ctx.prompt_notes,
-                skill_index=ctx.skill_index,
-                skill_body=ctx.skill_body,
-                skill_name=ctx.skill_name,
+                **self._round_skill_kwargs(ctx, final),
                 history_summary=ctx.history_summary,
                 history_floor_messages=ctx.history_floor_messages,
                 route=ctx.route,
@@ -2153,11 +2236,7 @@ Constraints:
             session=ctx.session,
             conversation_id=ctx.conversation_id,
             seed_results=seed,
-            on_tool_result=(
-                _on_tool_result
-                if settings.emotion_appraisal_enabled or ctx.chosen_skills or ctx.striatum is not None
-                else None
-            ),
+            on_tool_result=_on_tool_result if self._collect_turn_tools(ctx) else None,
             turn_budget_seconds=ctx.tier_profile.turn_budget_seconds if ctx.tier_profile else None,
             turn_budget_usd=ctx.tier_profile.turn_budget_usd if ctx.tier_profile else None,
             allow_task_graph=bool(ctx.tier_profile and ctx.tier_profile.allow_task_graph),
@@ -2429,6 +2508,9 @@ Constraints:
         sel_span = turn_trace.begin("tool_selection")
         striatum_on = _StriatumRank()
         pool_args: dict | None = None
+        # P2-20: skills share the tools' pool; select_tools' scores place them.
+        skills_shared = skill_presence_on() and requester_role == "owner"
+        tool_scores: dict | None = {} if skills_shared else None
         try:
             tier_args = (
                 {"top_k": profile.tools_offered_max, "exclude": gated_tools_denied(profile)}
@@ -2454,7 +2536,8 @@ Constraints:
                     # P2-19: rank enough tools for the full and stub levels.
                     tier_args = self._presence_selection_args(tier_args, profile)
                 ctx.offered_tools = await get_tool_registry().select_tools(
-                    user_input, requester_role=requester_role, **tier_args
+                    user_input, requester_role=requester_role, **tier_args,
+                    **({"scores": tool_scores} if tool_scores is not None else {}),
                 )
             if route == "task" and profile is not None:
                 if profile.allow_task_graph:
@@ -2468,6 +2551,11 @@ Constraints:
                 skipped = self._apply_tool_presence(
                     ctx, user_input, requester_role, profile, pool_args,
                     stub_only=striatum_on.decision.stub_only if striatum_on.decision is not None else (),
+                    skills=(
+                        await self._skill_offers(ctx, user_input, requester_role)
+                        if skills_shared else None
+                    ),
+                    tool_scores=tool_scores,
                 )
                 if skipped:
                     sel_span.set(preconditions_skipped=skipped)
@@ -2478,11 +2566,27 @@ Constraints:
         sel_span.end(
             offered=len(ctx.offered_tools or []),
             **({"stubs": len(ctx.presence.stubs)} if ctx.presence is not None else {}),
+            **(
+                {
+                    "skills_full": ",".join(ctx.presence.skill_names()["full"]),
+                    "skill_stubs": len(ctx.presence.skill_stubs or ()),
+                }
+                if ctx.presence is not None and ctx.presence.skills_on else {}
+            ),
         )
 
         # Stage 6.6: skill index and the chosen skill's body (G5-05). No model call.
+        # P2-20: under skill presence the skills were placed with the tools above.
         with turn_trace.span("skills"):
-            await self._select_skills(ctx, user_input, requester_role, profile)
+            if ctx.presence is not None and ctx.presence.skills_on:
+                self._skills_from_presence(ctx)
+                if settings.library_enabled:  # P2-34: a card that is full counts as applied
+                    from aura.engines.library.search import note_applied as library_note_applied
+                    from aura.engines.library.store import CardStore
+
+                    await library_note_applied(ctx.presence, CardStore(self.db))
+            else:
+                await self._select_skills(ctx, user_input, requester_role, profile)
 
         # Stage 6.7: Striatum situation and offered levels (P2-24). Owner turns with
         # striatum_mode not off only; data already in hand, no query, no featurizing.
@@ -2557,6 +2661,9 @@ Constraints:
         turn_trace.capture_consult()
         turn_trace.annotate(outcome="reply")
 
+        if ctx.presence is not None and ctx.presence.skills_on:
+            # P2-20: attribute every skill that was full this turn, loaded ones included.
+            ctx.chosen_skills = ctx.presence.chosen_skills()
         # Stage 9: schedule the post-response chain (L4/L2/etc.) in the background.
         self._schedule_post_response(
             user_input=user_input,

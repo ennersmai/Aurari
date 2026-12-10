@@ -436,6 +436,19 @@ def note_capability_miss(results: list[str]) -> None:
         logger.debug("turn trace capability_miss failed: %s", exc)
 
 
+def note_skill_load(skill: str, before: str, outcome: str) -> None:
+    """P2-20: one load_skill call: the skill, its level before (full, stub, absent)
+    and the outcome (loaded, already_full, returned, or the refusal reason)."""
+    try:
+        trace = current()
+        if trace is not None:
+            trace.begin(
+                "skill_load", "presence", skill=str(skill), before=str(before), outcome=str(outcome),
+            ).end()
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("turn trace skill_load failed: %s", exc)
+
+
 def note_prompt_blocks(blocks: dict[str, int]) -> None:
     """Called by the L3 prompt builder with token counts per block."""
     try:

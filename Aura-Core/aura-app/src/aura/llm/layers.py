@@ -92,6 +92,7 @@ class SynthesisContext:
         skill_body: str | None = None,
         skill_name: str | None = None,
         tool_stubs: list[str] | None = None,
+        skills_in_use: list[tuple[str, str]] | None = None,
         history_summary: str | None = None,
         history_floor_messages: int | None = None,
         route: str | None = None,
@@ -118,6 +119,10 @@ class SynthesisContext:
         self.skill_index = skill_index
         self.skill_body = skill_body
         self.skill_name = skill_name
+        # P2-20: ``(name, instructions)`` of every full skill under skill presence; then
+        # ``skill_index`` holds the skill stubs and skill_body/skill_name are unused.
+        # None with skill presence off (today's single chosen body).
+        self.skills_in_use = skills_in_use
         # P2-19: one line per stub tool (``name: what it does [note]``); None with presence off.
         self.tool_stubs = tool_stubs
         # P2-40: the rolling summary of older messages (None unless they did not fit)
@@ -130,6 +135,12 @@ class SynthesisContext:
         self.route = route
         self.tier_profile = tier_profile
 
+
+# P2-20: the first line of the skill index under skill presence.
+_SKILL_STUB_HINT = (
+    "Skills, one line each. To follow one, call load_skill with its name and its "
+    "instructions are loaded for the rest of this turn."
+)
 
 # The legacy tool call rule of the L3 prompt (prompt v2 off), verbatim.
 _AGENT_ACTION_RULE = """<AGENT_ACTION_RULE>
@@ -1587,7 +1598,19 @@ The marker MUST use the EXACT goal_id from the suggestions above.
             marks.append(("notes", len(prompt)))
 
         # 6.2. Skills (G5-05): the index as one-liners, the body of the chosen skill only.
-        if context.skill_index or context.skill_body:
+        # P2-20 (skills_in_use not None): stubs with the load_skill hint, then every full skill.
+        skills_in_use = getattr(context, "skills_in_use", None)
+        if skills_in_use is not None:
+            if context.skill_index or skills_in_use:
+                prompt += "<skills>\n"
+                if context.skill_index:
+                    prompt += (
+                        f"<skill_index>\n{_SKILL_STUB_HINT}\n{context.skill_index}\n</skill_index>\n"
+                    )
+                for name, body in skills_in_use:
+                    prompt += f'<skill_in_use name="{name}">\n{body}\n</skill_in_use>\n'
+                prompt += "</skills>\n"
+        elif context.skill_index or context.skill_body:
             prompt += "<skills>\n"
             if context.skill_index:
                 prompt += f"<skill_index>\n{context.skill_index}\n</skill_index>\n"

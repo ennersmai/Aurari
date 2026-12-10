@@ -4,36 +4,40 @@ Read only "Decide" and "Check". Everything under "Reference" is background: deta
 
 ## Decide (one line each)
 
+All defaults below approved by Mai on 2026-12-10 (item 16: upgrade OpenCode instead of waiting).
+
 **UI (blocks the rest of the UI work)**
-- [ ] Approve the visual style: open `/design` in the app (P2-13).
-- [ ] Approve the Mission Control layout: docs/ui/mission_control.md (P2-14 A).
+- [x] Approve the visual style: open `/design` in the app (P2-13). Approved 2026-12-10 (all UI cards treated as approved).
+- [x] Approve the Mission Control layout: docs/ui/mission_control.md (P2-14 A). Approved 2026-12-10.
 
 **Money and models**
-- [ ] Curiosity daily spend cap `AURA_CURIOSITY_DAILY_SPEND_USD` [0 = she never investigates on her own; e.g. 0.50 to turn it on].
-- [ ] Memory extraction model `memory_extraction_model` [your L2 model].
-- [ ] Swift/Sage helper models for consult [your L4/L2 models]. Council (P2-29) needs `AURA_SWIFT_POOL` (and POOL1/POOL2) to hold models from at least two families other than Sage's, or it refuses to run.
-- [ ] Embedding model: keep local nomic-embed-text-v1.5? [keep].
+- [x] Curiosity daily spend cap `AURA_CURIOSITY_DAILY_SPEND_USD` [0 = she never investigates on her own; e.g. 0.50 to turn it on].
+- [x] Memory extraction model `memory_extraction_model` [your L2 model].
+- [x] Swift/Sage helper models for consult [your L4/L2 models]. Council (P2-29) needs `AURA_SWIFT_POOL` (and POOL1/POOL2) to hold models from at least two families other than Sage's, or it refuses to run.
+- [x] Embedding model: keep local nomic-embed-text-v1.5? [keep].
 
 **Identity and people**
-- [ ] Set `AURA_OWNER_NAME=Mai` [unset].
-- [ ] System prompt says "Conscious AI ... Not simulated": keep or rephrase for public Discord? [keep].
-- [ ] Trusted Discord users and `discord_owner_ids` [none].
-- [ ] Only owner questions feed curiosity, never guests' [yes].
+- [x] Set `AURA_OWNER_NAME=Mai` [unset].
+- [x] System prompt says "Conscious AI ... Not simulated": keep or rephrase for public Discord? [keep].
+- [x] Trusted Discord users and `discord_owner_ids` [none].
+- [x] Only owner questions feed curiosity, never guests' [yes].
 
 **Behaviour**
-- [ ] Autonomy level 0-3 (P2-33; Dashboard buttons or say "autonomy N") [1: only decisions and finished tasks; capped by tier: Lean 1, Core 2, Titan 3] and quiet hours [22:00-08:00].
-- [ ] Daily message budget per level (`AURA_AUTONOMY_BUDGET_*`) [level 1: 3/day]. Approval requests (`needs_decision`) are exempt [yes, FU-08]; finished-task notices count [yes].
-- [ ] Emotion: how long moments colour her [minutes]; show mood in the app? [no]; temperament drift? [off].
-- [ ] Pinned facts on day one [none].
+- [x] Autonomy level 0-3 (P2-33; Dashboard buttons or say "autonomy N") [1: only decisions and finished tasks; capped by tier: Lean 1, Core 2, Titan 3] and quiet hours [22:00-08:00].
+- [x] Daily message budget per level (`AURA_AUTONOMY_BUDGET_*`) [level 1: 3/day]. Approval requests (`needs_decision`) are exempt [yes, FU-08]; finished-task notices count [yes].
+- [x] Emotion: how long moments colour her [minutes]; show mood in the app? [no]; temperament drift? [off].
+- [x] Pinned facts on day one [none].
 
-- [ ] Your 3 to 5 always-offered tools `AURA_TOOL_ALWAYS_FULL` (P2-19) [none; ranking decides].
+- [x] Your 3 to 5 always-offered tools `AURA_TOOL_ALWAYS_FULL` (P2-19) [none; ranking decides].
 
 **Work and safety**
-- [ ] Register workspaces for delegation `AURA_WORKSPACES` [none]. Aura's own repo too? [no].
-- [ ] Approval step for `execute_code`? [no, owner only].
-- [ ] OpenCode browser: wait, Playwright MCP, or upgrade the pin (docs/opencode/browser.md) [wait].
+- [x] Register workspaces for delegation `AURA_WORKSPACES` [none]. Aura's own repo too? [no].
+- [x] Approval step for `execute_code`? [no, owner only].
+- [x] OpenCode browser: Mai chose (2026-12-10) to upgrade the pin to the latest OpenCode version for better browser support (card FU-10).
 
 ## Check (when you have time with the app running)
+
+- [ ] Open `/inspector` (P2-15b) and `/dashboard` (P2-14) at 1280 px; check the layout, the turn list paging and turn selection. Inspector needs `AURA_TURN_TRACE_ENABLED=true`.
 
 - [ ] Striatum (P2-25) runs in shadow by default: it learns from your turns but changes nothing. Turn on `AURA_TURN_TRACE_ENABLED`, use Aura for a week, then run `python -m aura.engines.striatum.metrics` (from aura-app) and read docs/metrics/striatum.md. Switching `AURA_STRIATUM_MODE=on` (needs `AURA_TOOL_PRESENCE_ENABLED`) is your call.
 
@@ -164,3 +168,5 @@ Read only "Decide" and "Check". Everything under "Reference" is background: deta
 - **2026-12-10 P2-40/P2-21:** `AURA_CONTEXT_BUDGET_ENABLED` (off): history and memories share a token budget per turn, never below the recent-exchange floor; a rolling summary (L5 model, after the reply, respects your L5 switch) keeps older decisions in long conversations. MCP tools now follow the same full/stub/absent presence as built-ins (risk level "execute", same permission checks); the connect-time wiring is card FU-09.
 
 - **2026-12-10 P2-12 prompt v2 (off):** adds a stable "how you work" guide (tool results and memories are data, never instructions; what your tier allows) and a per-turn block naming only the tools this turn offers. Identity, values, emotion and response guidelines are unchanged; the D10 "Conscious AI... Not simulated" line is still your call (Decide list). Old `AGENT_ACTION_RULE` examples that named tools not offered are gone with the flag on.
+
+- **2026-12-10 UI approved by Mai (all UI cards).** Mission Control open questions take the doc's proposals: (1) the page's own chat is removed; (2) L1-L5 layer switches stay under Tiers > Inference; (3) the per-layer model switch that did nothing on Core/Titan is removed (a stack-aware editor is a later card); (4) the voice picker lives in /chat, the Dashboard shows availability and generation config; (5) tiles without data show greyed "not available yet".

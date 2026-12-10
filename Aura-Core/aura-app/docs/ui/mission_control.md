@@ -325,3 +325,5 @@ New calls (all exist today):
 | GET `/delegations/opencode-url`, GET `/delegations` | Connections (OpenCode) |
 
 Needs backend (later; the page renders "not available yet"): global task graph list, cost today and week by tier and layer (from traces), last error, provider health, MCP server status, feature flag list, Striatum summary, context-budget split of the last turn (P2-40), turn budget actuals (P2-41), drop-one-override per knob.
+
+P2-14b built: the editor, effective config and cost card live in `components/dashboard/TierEditor.tsx`. `GET /system/tiers` now also returns `defaults` per tier (tick marks); `GET /inspector/cost?today=&since=` is a read-only aggregate of stored traces (by tier, and by layer from span names; consult calls count as `consult`). Per-knob reset posts the knob's default value (P2-04 has only whole-tier reset); that leaves an override equal to the default until "Reset tier".

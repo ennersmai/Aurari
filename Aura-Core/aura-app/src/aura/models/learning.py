@@ -212,6 +212,12 @@ class SkillDoc(BaseModel):
     last_used_at: datetime | None = None
     retired_at: datetime | None = None
     flagged: str | None = None
+    # P2-35: code-change trigger (path globs, content regexes), the checklist the review
+    # must answer, and linked concept cards (titles or "tag:<tag>"). None: no trigger.
+    review_paths: list[str] | None = None
+    review_patterns: list[str] | None = None
+    review_checklist: list[str] | None = None
+    review_cards: list[str] | None = None
 
 
 class SkillVersion(BaseModel):

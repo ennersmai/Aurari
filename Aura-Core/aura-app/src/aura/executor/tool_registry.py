@@ -169,6 +169,9 @@ BUILTIN_RISK: dict[str, Risk] = {
     "diverge": "read",
     "record_final_ideas": "read",
     "find_capability": "read",
+    "load_skill": "read",
+    "learn": "write",  # P2-34
+    "library_lookup": "read",  # P2-34
 }
 
 # P2-19: the one-line summary of every builtin tool (the stub text). Required for
@@ -204,9 +207,12 @@ BUILTIN_ONE_LINE: dict[str, str] = {
     "diverge": "Diverge step 2: get lens-based ideas from several helper models",
     "record_final_ideas": "Diverge step 3: record the final ideas and the ideas they came from",
     "find_capability": "find a tool or skill for a need that no offered tool covers",
+    "load_skill": "load a skill's full instructions by name for the rest of this turn",
+    "learn": "learn a topic, link or text into the library as concept cards",
+    "library_lookup": "search the library of learned concept cards by keyword or tag",
 }
 
-BUILTIN_MODULES = ("chartjs", "code_executor", "consult", "council", "delegate", "diverge", "filesystem", "find_capability", "plan_task", "recall_tools", "record_final_ideas", "record_seed_ideas", "refine_goal", "request_pursuit", "terminal", "web_search")
+BUILTIN_MODULES = ("chartjs", "code_executor", "consult", "council", "delegate", "diverge", "filesystem", "find_capability", "learn", "library_lookup", "load_skill", "plan_task", "recall_tools", "record_final_ideas", "record_seed_ideas", "refine_goal", "request_pursuit", "terminal", "web_search")
 
 
 def _deep_copy(value: Any) -> Any:
@@ -464,6 +470,12 @@ class ToolRegistry:
             hidden.add("refine_goal")
         if not settings.tool_presence_enabled:  # P2-19
             hidden.add("find_capability")
+        from aura.executor.tool_presence import skill_presence_on
+
+        if not skill_presence_on():  # P2-20
+            hidden.add("load_skill")
+        if not settings.library_enabled:  # P2-34
+            hidden.update(("learn", "library_lookup"))
         return sorted(
             (r for r in self._records.values() if r.name not in hidden),
             key=lambda r: r.name,
@@ -530,6 +542,7 @@ class ToolRegistry:
         embed: Optional[Callable[[str], Any]] = None,
         top_k: int | None = None,
         exclude: frozenset[str] | set[str] = frozenset(),
+        scores: dict[str, float] | None = None,
     ) -> list[ToolRecord]:
         """Select the top tools by embedding similarity and recent success.
 
@@ -549,6 +562,9 @@ class ToolRegistry:
                 when the candidates are at or below the threshold. A value
                 (the tier's tools_offered_max, P2-03) caps both paths.
             exclude: Tool names never offered (tier-gated tools, P2-03).
+            scores: When a dict, filled with the score of every returned tool when
+                the scoring path runs (P2-20 merges skills by it); left empty
+                when the tools are returned without scoring.
 
         Returns:
             List of up to `tool_selection_top_k` ToolRecords, sorted by score.
@@ -611,6 +627,8 @@ class ToolRegistry:
         # Sort by score descending, then by name ascending for ties
         scored.sort(key=lambda x: (-x[0], x[1].name))
 
+        if scores is not None:
+            scores.update((record.name, score) for score, record in scored[:limit])
         return [record for _, record in scored[:limit]]
 
     async def refresh(self, db: Any) -> None:

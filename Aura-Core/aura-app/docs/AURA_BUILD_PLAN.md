@@ -3432,3 +3432,35 @@ Every item in wave 5 ships behind a flag with an ablation test, and is removed i
 - **Files:** `src/aura/connections/mcp_client.py` (the connection manager from `get_mcp_connection_manager`), `src/aura/engines/learning/engine.py` (around line 1228, where MCP tools are learned), new `tests/unit/test_mcp_sync_wiring.py`
 - **Change:** when a server connects or reconnects through the connection manager, call `sync_server_tools(client)`; when it disconnects or a call fails with a connection error, call `registry.set_server_offline(server)`. Only when `settings.tool_presence_enabled` is on. Never raises into the caller.
 - **Tests:** a fake manager connecting a fake server registers its tools; disconnect marks them offline (absent from presence); flag off changes nothing.
+
+---
+
+**FU-10 Upgrade the OpenCode pin to the latest release and enable browser use (Mai, 2026-12-10)**
+- **Tier:** frontier (Opus: connections, delegation, permissions)
+- **Files:** `src/aura/config.py` (`opencode_version_pin`), `src/aura/connections/opencode*.py` and anything that calls the OpenCode server API, the generated OpenCode config Aura writes for its own server, `docs/opencode/` (new `openapi-v<new>.json`, update `browser.md` and `subagents.md`), tests
+- **Change:**
+  1. Find the latest stable OpenCode release (release notes and changelog from v2.3.2 up). List every breaking change that touches Aura (docs/opencode/browser.md already lists the v2.4.0 ones: MCP protocol default, background plugin loading, generate_image rename, saved always-allow approvals lost).
+  2. Get the new server OpenAPI spec (from the release or the project's published spec; if it can only be produced by the binary, say so and write the steps for Mai) and diff it against `docs/opencode/openapi-v2.3.2.json`. Update Aura's client calls for every changed endpoint or payload Aura uses (sessions, child sessions with parentID, events stream, permissions, messages).
+  3. Move the pin to the new version (the pin refuses other major versions: if the new release is a new major, update that check deliberately and say so).
+  4. Browser: if the new version's browser works under `opencode serve`, enable it in Aura's own generated OpenCode config for the coder/build agents only, with the same permission policy as other tools that touch the network (ask unless policy allows). If it is desktop-only, enable Playwright MCP headless in Aura's generated config for those agents instead. Never write to `~/.config/opencode/`.
+  5. Update docs/opencode/browser.md with what was done, and FOR_MAI.md live checks (the parent-directory and child-permission checks in subagents.md must be redone on the new version).
+- **Tests:** client request shapes against the new spec for every endpoint Aura uses (no network: recorded fixtures or a fake server); the version check accepts the new pin and refuses others; the generated config includes the browser entry only for the intended agents and never touches the user config path.
+- **Do not:** kill or modify Mai's desktop OpenCode app; push; write outside the repo and Aura's own generated config.
+
+---
+
+**FU-11 Skills and library cards as Striatum channels**
+- **Tier:** frontier (Opus: Striatum model)
+- **Depends on:** P2-20, P2-26, P2-34
+- **Files:** `src/aura/engines/striatum/learn.py`, `decide.py`, `dream.py` (imagination for changed skills/cards), `src/aura/engines/library/search.py` (`card_descriptors`), `src/aura/engines/learning/skill_index.py`, tests
+- **Change:** register live skills (`featurize_descriptor(name, one_line, tags)`) and library cards (`card_descriptors()`) as channels next to tools; label them in `build_labels` from the turn (full and used = applied / loaded with `load_skill` and the turn succeeded; full and unused = 0.1; loaded from stub/absent = miss); let `decide` score them in the shared pool so on-mode ranks skills and cards with real scores instead of the unscored constant; include changed skills and cards in the imagination warm-up (same gate). Behind the existing flags; ablation with skill presence off.
+- **Tests:** a skill used across turns rises; an unused card falls; on-mode ranks a learned skill above an unscored tool; ablation.
+
+---
+
+**FU-12 One follow-up prompt for missing review checklist answers**
+- **Tier:** frontier (Sonnet; code node review)
+- **Depends on:** P2-35
+- **Files:** `src/aura/executor/code_node.py` (`_review`), `src/aura/executor/review_triggers.py`, `tests/unit/test_review_triggers.py`
+- **Change:** when the review verdict is PASS but checklist items are unanswered, send one follow-up prompt in the same review session listing only the missing ids and asking for `CHECK <id>: OK | ISSUE | N/A: <note>` lines; parse again. Still missing after that: fail as today. At most one follow-up per review (config Field for the count, default 1).
+- **Tests:** a missing item answered on follow-up passes; still missing fails with the same reason; no follow-up when nothing is missing; flag off unchanged.

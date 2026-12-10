@@ -3114,3 +3114,10 @@ TaskQueueService could not write to a database built from the real schema script
 - Full suite: 1995 passed, 4 skipped.
 - P2-25 Striatum shadow (default) and on mode, daily metrics: Opus. Supervisor fix: a function-local `from aura.tiers import active_profile` in _turn_pipeline caused UnboundLocalError on every tier-profiles turn (46 test failures); removed. Lesson added.
 - Full suite: 2014 passed, 4 skipped.
+- Mai approved all UI cards (2026-12-10); P2-14 open questions resolved with the doc's proposals.
+- Mai approved all open defaults (2026-12-10); item 16 changed to: upgrade OpenCode to latest for browser (FU-10).
+- P2-20 skill presence and load_skill: Opus. Passed review.
+- P2-26 Striatum replay, imagination warm-up (gated Sage), habit proposals: Opus. Passed review; load_skill excluded as a meta tool on supervisor request.
+- P2-15b inspector turn view: Sonnet. Passed review.
+- P2-14 B Dashboard: Sonnet. Passed review.
+- P2-16 memory constellation + fact pin/correct/forget routes under /inspector: Sonnet. Passed review; supervisor kept the fact routes (legacy memory routes only cover the old table).

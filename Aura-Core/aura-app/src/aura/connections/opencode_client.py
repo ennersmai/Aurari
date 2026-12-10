@@ -1,7 +1,8 @@
 """
 OpenCode Client - the only code that talks to OpenCode.
 
-Implements the PRD 4.2 interface against the OpenCode HTTP API v2.3.2.
+Implements the PRD 4.2 interface against the OpenCode HTTP API, pinned at v2.5.1
+(docs/opencode/openapi-v2.5.1.json; FU-10). Every path and payload shape comes from that file.
 """
 
 from __future__ import annotations
@@ -167,8 +168,8 @@ class OpenCodeClient:
 
         Args:
             workspace: The workspace directory to bind the session to. Ignored for a
-                child session (parent_id set), which the spec places at its parent's
-                location (openapi-v2.3.2.json, POST /api/session, parentID).
+                child session (parent_id set): the spec places it at its parent's
+                location and ignores `location` (openapi-v2.5.1.json, POST /api/session).
             agent: The agent ID to use.
             title: The session title.
             parent_id: Create a linked child (subagent) session of this session (P2-10).
@@ -254,7 +255,9 @@ class OpenCodeClient:
 
         # Request the SSE stream
         try:
-            async with client.stream("GET", "/api/event", params={"follow": "true"}) as response:
+            # The only query parameter in the spec is `types`; without it all events are sent
+            # (openapi-v2.5.1.json). FU-10 dropped an undocumented `follow=true`.
+            async with client.stream("GET", "/api/event") as response:
                 if response.status_code >= 400:
                     await self._handle_error(response)
 
@@ -369,9 +372,10 @@ class OpenCodeClient:
         data = response.json()
         permissions = data.get("data", [])
 
+        # Items are Permission.Request objects (id, sessionID, action, resources, message?),
+        # not wrapped in another "data" (openapi-v2.5.1.json; same in v2.3.2).
         result = []
-        for perm in permissions:
-            p_data = perm.get("data", {})
+        for p_data in permissions:
             result.append(
                 PermissionRequest(
                     id=p_data.get("id", ""),
@@ -444,7 +448,7 @@ class OpenCodeClient:
     async def session_running(self, session_id: str) -> bool:
         """True if the session is in the server's active list (GET /api/session/active).
 
-        Sessions absent from that list are inactive (openapi-v2.3.2.json).
+        Sessions absent from that list are inactive (openapi-v2.5.1.json).
         """
         await self.ensure_running()
         client = await self._get_client()
@@ -491,17 +495,13 @@ class OpenCodeClient:
         additions = 0
         deletions = 0
 
+        # FileDiff.Info: {file, patch, additions, deletions, status} (openapi-v2.5.1.json).
         for diff in diffs:
-            file_path = diff.get("path", "")
+            file_path = diff.get("file", "")
             if file_path:
                 files_changed.append(file_path)
-
-            for hunk in diff.get("hunks", []):
-                for line in hunk.get("lines", []):
-                    if line.get("type") == "add":
-                        additions += 1
-                    elif line.get("type") == "remove":
-                        deletions += 1
+            additions += int(diff.get("additions") or 0)
+            deletions += int(diff.get("deletions") or 0)
 
         # Get the last assistant message for summary
         try:
@@ -514,10 +514,9 @@ class OpenCodeClient:
 
         summary = ""
         if msg_response.status_code == 200:
-            msg_data = msg_response.json()
-            messages = msg_data.get("data", [])
+            messages = msg_response.json().get("data", [])
             if messages:
-                content = messages[0].get("content", "")
+                content = self._assistant_text(messages[0])
                 # Truncate summary to reasonable length
                 summary = content[:500] + ("..." if len(content) > 500 else "")
 
@@ -548,8 +547,21 @@ class OpenCodeClient:
         messages = response.json().get("data", [])
         if not messages:
             return ""
-        content = messages[0].get("content", "")
-        return content if isinstance(content, str) else ""
+        return self._assistant_text(messages[0])
+
+    @staticmethod
+    def _assistant_text(message: dict) -> str:
+        """The text of a Session.Message.Assistant: its `content` is a list of parts
+        (text, reasoning, tool); the reply is the `text` parts joined (openapi-v2.5.1.json)."""
+        content = message.get("content") if isinstance(message, dict) else None
+        if not isinstance(content, list):
+            return ""
+        texts = [
+            part.get("text", "")
+            for part in content
+            if isinstance(part, dict) and part.get("type") == "text" and isinstance(part.get("text"), str)
+        ]
+        return "\n".join(texts)
 
     async def _handle_error(self, response: httpx.Response) -> None:
         """Handle an error response from the API."""

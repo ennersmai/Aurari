@@ -1,6 +1,6 @@
 """Tier API (P2-04).
 
-GET  /system/tiers                  - effective profile, overrides and models per tier
+GET  /system/tiers                  - effective profile, overrides, defaults and models per tier
 POST /system/tiers/{index}          - partial profile; merged into the overrides file
 POST /system/tiers/{index}/reset    - drop that tier's overrides
 
@@ -85,6 +85,7 @@ def _snapshot() -> dict[str, Any]:
             "name": name,
             "profile": _effective(index, own).model_dump(),
             "overrides": own,
+            "defaults": tiers.DEFAULT_PROFILES[index].model_dump(),
             "models": settings.models_for_stack(index),
         })
     return {"active_index": settings.model_stack_index, "tiers": out}

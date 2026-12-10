@@ -56,6 +56,7 @@ const navItems = [
   { text: 'Chat', icon: <ChatIcon />, path: '/chat' },
   { text: 'Agents', icon: <PsychologyIcon />, path: '/agents' },
   { text: 'Metrics', icon: <BarChartIcon />, path: '/metrics' },
+  { text: 'Inspector', icon: <PsychologyIcon />, path: '/inspector' },
   { text: 'Settings', icon: <SettingsIcon />, path: '/settings' },
 ];
 

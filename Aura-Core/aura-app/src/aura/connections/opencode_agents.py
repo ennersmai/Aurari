@@ -1,8 +1,9 @@
 """
 OpenCode agent definitions for Aura's managed server.
 
-Provides the three agents (aura-explore, aura-build, aura-review) in the
-Config.AgentEncoded shape as defined by the OpenCode v2.3.2 spec.
+Provides the Aura agents (aura-explore, aura-build, aura-review, aura-lead) in the
+Config.AgentEncoded shape of the OpenCode spec (docs/opencode/openapi-v2.5.1.json), and
+writes the config file of Aura's own `opencode serve` (never ~/.config/opencode/).
 """
 
 from __future__ import annotations
@@ -20,22 +21,34 @@ def write_config(config_dir: Path) -> Path:
     """
     Write the OpenCode config file to <config_dir>/opencode/opencode.jsonc.
 
-    The config contains exactly two top-level keys:
-    - "provider": the sluice provider with baseURL from settings.opencode_router_base_url
-    - "agents": the three Aura agent definitions from agent_definitions()
+    Top-level keys:
+    - "provider": the V1-style provider map with the `sluice` provider (baseURL from
+      settings.opencode_router_base_url). OpenCode migrates V1 `provider` entries keyed by
+      provider id (packages/core/src/config/normalize.ts, migrateProviders).
+    - "agents": the Aura agent definitions from agent_definitions()
+    - "permissions": global rules (FU-10): the desktop `browser` and the Playwright MCP
+      tools (`playwright_*`) are denied for every agent; aura-build's own rules re-open
+      Playwright as "ask" (agent rules come after global rules; the last match wins).
+    - "automations": false (FU-10): v2.4 added agent-scheduled automations that would run
+      outside Aura's delegation control.
+    - "mcp": only when settings.opencode_browser_enabled, the Playwright MCP server.
 
     Writes atomically (temp file then replace) and creates directories as needed.
     Returns the path to the written config file.
     """
     # Build the provider configuration
+    # Keyed by provider id: agents use "sluice/<model>". (Before FU-10 the provider body
+    # sat directly under "provider", so OpenCode read "npm", "name", ... as provider ids.)
     provider_config = {
-        "npm": "@ai-sdk/openai-compatible",
-        "name": "Sluice",
-        "options": {"baseURL": settings.opencode_router_base_url},
-        "models": {
-            "coder": {"name": "coder"},
-            "chat": {"name": "chat"},
-        },
+        SLUICE_PROVIDER_ID: {
+            "npm": "@ai-sdk/openai-compatible",
+            "name": "Sluice",
+            "options": {"baseURL": settings.opencode_router_base_url},
+            "models": {
+                "coder": {"name": "coder"},
+                "chat": {"name": "chat"},
+            },
+        }
     }
 
     # Get agent definitions and replace model placeholders (P2-10: the lead and the
@@ -50,10 +63,14 @@ def write_config(config_dir: Path) -> Path:
             agent["model"] = lead_model
 
     # Build the full config
-    config = {
+    config: dict[str, Any] = {
         "provider": provider_config,
         "agents": definitions,
+        "permissions": global_permissions(),
+        "automations": False,
     }
+    if settings.opencode_browser_enabled:
+        config["mcp"] = {"servers": {BROWSER_MCP_SERVER: browser_mcp_server()}}
 
     # Create the config directory
     opencode_dir = config_dir / "opencode"
@@ -79,9 +96,50 @@ def write_config(config_dir: Path) -> Path:
 
 
 LEAD_MODEL_PLACEHOLDER = "{{opencode_lead_model}}"
+SLUICE_PROVIDER_ID = "sluice"
 
-# P2-10. OpenCode v2.3.2 has no task tool (docs/opencode/subagents.md), so the lead
-# cannot start subagents itself: Aura runs the plan the lead writes, as child sessions.
+# FU-10 browser. MCP tool permission actions are "<server>_<tool>" (opencode.ai/docs/permissions),
+# so every Playwright MCP tool matches BROWSER_MCP_ACTION. The built-in `browser` (Code Mode
+# namespace of @opencode/plugin-browser) exists only while a desktop app is attached; it is
+# denied so a desktop that attaches to Aura's server cannot give every agent signed-in tabs.
+BROWSER_MCP_SERVER = "playwright"
+BROWSER_MCP_ACTION = f"{BROWSER_MCP_SERVER}_*"
+DESKTOP_BROWSER_ACTION = "browser"
+BROWSER_AGENTS = frozenset({"aura-build"})
+
+
+def browser_mcp_server() -> dict[str, Any]:
+    """The Playwright MCP entry (Mcp.LocalConfigEncoded) for Aura's generated config.
+
+    codemode false exposes the tools directly, so each call is its own permission request;
+    protocol "legacy" keeps the v2.3.2 handshake (v2.4 changed the default to "auto").
+    """
+    return {
+        "type": "local",
+        "command": list(settings.opencode_browser_command),
+        "codemode": False,
+        "protocol": "legacy",
+    }
+
+
+def global_permissions() -> list[dict[str, str]]:
+    """Global rules: no browser for any agent unless its own rules say otherwise."""
+    return [
+        {"action": DESKTOP_BROWSER_ACTION, "resource": "*", "effect": "deny"},
+        {"action": BROWSER_MCP_ACTION, "resource": "*", "effect": "deny"},
+    ]
+
+
+def _browser_rules(agent_id: str) -> list[dict[str, str]]:
+    """Per-agent browser rules, appended last so they win over anything above them."""
+    mcp_effect = "ask" if agent_id in BROWSER_AGENTS and settings.opencode_browser_enabled else "deny"
+    return [
+        {"action": DESKTOP_BROWSER_ACTION, "resource": "*", "effect": "deny"},
+        {"action": BROWSER_MCP_ACTION, "resource": "*", "effect": mcp_effect},
+    ]
+
+# P2-10. Aura runs the plan the lead writes, as child sessions (docs/opencode/subagents.md);
+# the lead does not start subagents itself.
 AURA_LEAD_SYSTEM = (
     "You are aura-lead, the lead of a small coding team for Aura. "
     "Read the brief; it is the source of truth for your task. "
@@ -113,7 +171,7 @@ def agent_definitions() -> dict[str, dict[str, Any]]:
     # The model will be injected from settings at runtime
     model_placeholder = "{{opencode_agent_model}}"
 
-    return {
+    definitions: dict[str, dict[str, Any]] = {
         "aura-explore": {
             "model": model_placeholder,
             "system": (
@@ -200,6 +258,19 @@ def agent_definitions() -> dict[str, dict[str, Any]]:
             ],
         },
     }
+    for agent_id, agent in definitions.items():
+        agent["permissions"].extend(_browser_rules(agent_id))
+    if settings.review_triggers_enabled:
+        definitions["aura-review"]["system"] += " " + REVIEW_CHECKLIST_SYSTEM
+    return definitions
+
+
+# P2-35: only added while review_triggers_enabled is on (off: the prompt is unchanged).
+REVIEW_CHECKLIST_SYSTEM = (
+    "When the brief has standing review checklists, answer every item on its own line as "
+    "'CHECK <id>: OK | ISSUE | N/A: <one line>'; an unanswered item makes the review incomplete. "
+    "Review defensively: report what is wrong and the fix, never write attacks or exploit code."
+)
 
 
 def validate_agent_definitions(definitions: dict[str, dict[str, Any]]) -> list[str]:

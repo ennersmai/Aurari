@@ -40,6 +40,24 @@ def _to_version(row: dict[str, Any]) -> SkillVersion:
     return SkillVersion(**data)
 
 
+REVIEW_FIELDS = ("review_paths", "review_patterns", "review_checklist", "review_cards")
+
+
+def _review_fields(trigger: dict[str, list[str]], keep_empty: bool = False) -> dict[str, list[str]]:
+    """The P2-35 trigger fields in ``trigger``, as clean string lists. Unknown keys raise."""
+    unknown = set(trigger) - set(REVIEW_FIELDS)
+    if unknown:
+        raise ValueError(f"unknown review trigger fields: {sorted(unknown)}")
+    out: dict[str, list[str]] = {}
+    for key in REVIEW_FIELDS:
+        if key not in trigger:
+            continue
+        values = [str(v).strip() for v in (trigger[key] or ()) if str(v).strip()]
+        if values or keep_empty:
+            out[key] = values
+    return out
+
+
 class SkillStore:
     """SurrealDB-backed store for skill documents and their versions."""
 
@@ -56,8 +74,13 @@ class SkillStore:
         workspace: str | None = None,
         node: str | None = None,
         when_embedding: list[float] | None = None,
+        review_trigger: dict[str, list[str]] | None = None,
     ) -> SkillDoc:
-        """Create a document. A name that already exists raises ValueError."""
+        """Create a document. A name that already exists raises ValueError.
+
+        ``review_trigger`` (P2-35): optional keys review_paths, review_patterns,
+        review_checklist and review_cards, each a list of strings.
+        """
         if state not in _STATES:
             raise ValueError(f"unknown skill state: {state}")
         if await self.get_doc(name) is not None:
@@ -78,6 +101,8 @@ class SkillStore:
             data["node"] = to_record_id(node)
         if when_embedding is not None:
             data["when_embedding"] = [float(x) for x in when_embedding]
+        if review_trigger:
+            data.update(_review_fields(review_trigger))
         rid = RecordID("skill_doc", uuid4().hex[:12])
         try:
             await self.db.query("CREATE $rid CONTENT $data", {"rid": rid, "data": data})
@@ -223,6 +248,18 @@ class SkillStore:
         if current is not None and int(current) != int(version):
             patch["previous_version"] = int(current)
         await self._update(skill, patch)
+
+    async def set_review_trigger(self, skill: str, review_trigger: dict[str, list[str]]) -> None:
+        """P2-35: set (or, with empty lists, clear) a skill's code-change trigger fields."""
+        await self._update(skill, {k: (v or None) for k, v in _review_fields(review_trigger, keep_empty=True).items()})
+
+    async def list_review_skills(self) -> list[SkillDoc]:
+        """P2-35: non-retired skills with an approved version, a checklist and a trigger."""
+        docs = await self.list_docs()
+        return [
+            d for d in docs
+            if d.state != "retired" and d.review_checklist and (d.review_paths or d.review_patterns)
+        ]
 
     async def touch_used(self, skill: str) -> None:
         await self._update(skill, {"last_used_at": get_clock().now()})

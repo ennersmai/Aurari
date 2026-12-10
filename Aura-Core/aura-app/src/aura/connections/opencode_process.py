@@ -58,6 +58,7 @@ class OpenCodeProcess:
 
     # Regex patterns to extract the listening URL and password from opencode output
     # Real OpenCode v2.3.2 prints: "server listening on http://127.0.0.1:51209" and "server password <password>"
+    # (FU-10: not re-checked on v2.5.1 here, the binary is not installed; see FOR_MAI check list)
     _URL_PATTERN = re.compile(r"^\s*server listening on\s+(https?://\S+)\s*$")
     _PASSWORD_PATTERN = re.compile(r"^\s*server password\s+(\S+)\s*$")
 
@@ -142,10 +143,7 @@ class OpenCodeProcess:
                 log_cmd.append(arg)
         logger.info("Starting OpenCode server: %s", " ".join(log_cmd))
 
-        # Prepare environment with XDG_CONFIG_HOME pointing to our config directory
-        env = os.environ.copy()
-        env["XDG_CONFIG_HOME"] = str(config_dir)
-        # Do NOT set XDG_DATA_HOME or XDG_STATE_HOME - sessions stay in normal OpenCode data dir
+        env = self._child_env(config_dir)
 
         # Start the process
         self._process = await asyncio.create_subprocess_exec(
@@ -212,15 +210,11 @@ class OpenCodeProcess:
             # Poll /api/info until it responds or timeout
             version = await self._poll_api_info(base_url, auth)
 
-            # Major version check
-            pinned_major = self._parse_major(settings.opencode_version_pin)
-            actual_major = self._parse_major(version)
-            if pinned_major != actual_major:
+            # Version check: other major or older than the pin -> refuse
+            problem = self.version_problem(settings.opencode_version_pin, version)
+            if problem:
                 await self.stop()
-                raise OpenCodeVersionError(
-                    f"OpenCode major version mismatch: pinned={settings.opencode_version_pin} "
-                    f"(major {pinned_major}), actual={version} (major {actual_major})"
-                )
+                raise OpenCodeVersionError(problem)
 
             # Minor/patch version warning
             if version != settings.opencode_version_pin:
@@ -346,6 +340,49 @@ class OpenCodeProcess:
             return int(version.split(".")[0])
         except (ValueError, IndexError):
             return 0
+
+    @staticmethod
+    def _parse_version(version: str) -> tuple[int, int, int]:
+        """(major, minor, patch) from "2.5.1", "v2.5.1" or "2.5.1-beta"; missing parts are 0."""
+        parts = re.findall(r"\d+", version.lstrip("vV").split("-")[0].split("+")[0])
+        nums = [int(p) for p in parts[:3]] + [0, 0, 0]
+        return nums[0], nums[1], nums[2]
+
+    @classmethod
+    def version_problem(cls, pin: str, actual: str) -> str | None:
+        """Why the running version is refused, or None if it is accepted.
+
+        Another major version is refused (the API can break). Since FU-10 a version older
+        than the pin is refused too: Aura's generated config uses keys added after v2.3.2
+        (`automations`, the Playwright MCP entry). A newer minor/patch is accepted with a
+        warning by the caller.
+        """
+        pinned, running = cls._parse_version(pin), cls._parse_version(actual)
+        if pinned[0] != running[0]:
+            return (
+                f"OpenCode major version mismatch: pinned={pin} "
+                f"(major {pinned[0]}), actual={actual} (major {running[0]})"
+            )
+        if running < pinned:
+            return f"OpenCode version {actual} is older than the pinned {pin}; install {pin} or newer {pinned[0]}.x"
+        return None
+
+    # Variables that would make OpenCode read another config than Aura's generated one
+    # (OPENCODE_CONFIG_DIR replaces the XDG config dir, packages/util/src/global.ts).
+    _FOREIGN_CONFIG_VARS = ("OPENCODE_CONFIG", "OPENCODE_CONFIG_DIR", "OPENCODE_CONFIG_CONTENT")
+
+    def _child_env(self, config_dir: Path) -> dict[str, str]:
+        """Environment for `opencode serve`: config only from Aura's own directory.
+
+        XDG_CONFIG_HOME points at config_dir, so the global config is
+        <config_dir>/opencode/opencode.jsonc and never ~/.config/opencode/. XDG_DATA_HOME and
+        XDG_STATE_HOME are left alone: sessions stay in the normal OpenCode data dir.
+        """
+        env = os.environ.copy()
+        for name in self._FOREIGN_CONFIG_VARS:
+            env.pop(name, None)
+        env["XDG_CONFIG_HOME"] = str(config_dir)
+        return env
 
     async def stop(self) -> None:
         """Stop the OpenCode server process."""

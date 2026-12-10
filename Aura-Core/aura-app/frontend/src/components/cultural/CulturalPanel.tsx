@@ -51,8 +51,8 @@ interface ActiveState {
 // COMPONENT
 // ============================================================================
 
-export default function CulturalPanel() {
-  const [isExpanded, setIsExpanded] = useState(false);
+export default function CulturalPanel({ defaultOpen = false }: { defaultOpen?: boolean }) {
+  const [isExpanded, setIsExpanded] = useState(defaultOpen);
   const [nodes, setNodes] = useState<CulturalNode[]>([]);
   const [activeState, setActiveState] = useState<ActiveState | null>(null);
   // eslint-disable-next-line @typescript-eslint/no-unused-vars

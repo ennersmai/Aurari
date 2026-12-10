@@ -46,7 +46,7 @@ from typing import Any, Callable, Iterable, Mapping
 from aura.clock import get_clock
 from aura.config import settings
 from aura.engines.striatum.features import FeatureVector, descriptor_for_tool
-from aura.executor.tool_presence import FIND_CAPABILITY, PreconditionContext, ToolPresence, build_presence
+from aura.executor.tool_presence import PLACED, PreconditionContext, ToolPresence, build_presence
 from aura.executor.tool_registry import offer_tokens
 
 logger = logging.getLogger(__name__)
@@ -90,7 +90,7 @@ def decide(
     t0 = monotonic()
     now = now or get_clock().now()
     sample = settings.striatum_sample if sample is None else sample
-    cands = [r for r in pool if getattr(r, "name", None) and r.name != FIND_CAPABILITY]
+    cands = [r for r in pool if getattr(r, "name", None) and r.name not in PLACED]
     for r in cands:
         if not model.has_channel(r.name):
             model.ensure_channel(r.name, descriptor_for_tool(r), now)
@@ -135,10 +135,10 @@ def levels_of(presence: ToolPresence | None, offered: Iterable[Any] = ()) -> dic
     """``{"full": [...], "stub": [...]}`` of a presence (or a flat offer: all full);
     find_capability left out (always full in both selectors)."""
     if presence is not None:
-        full = [n for n in presence.full_names() if n != FIND_CAPABILITY]
-        stub = [n for n in presence.stub_names() if n != FIND_CAPABILITY]
+        full = [n for n in presence.full_names() if n not in PLACED]
+        stub = [n for n in presence.stub_names() if n not in PLACED]
     else:
-        full = [r.name for r in offered or () if getattr(r, "name", None) and r.name != FIND_CAPABILITY]
+        full = [r.name for r in offered or () if getattr(r, "name", None) and r.name not in PLACED]
         stub = []
     return {"full": full, "stub": stub}
 

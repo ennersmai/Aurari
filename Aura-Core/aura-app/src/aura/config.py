@@ -1503,6 +1503,141 @@ class Settings(BaseSettings):
         description="P2-19: lowest match score find_capability returns (keyword hits plus trigram "
                     "similarity).",
     )
+    # P2-20: skills at the same three levels as tools, from one shared pool and budget.
+    skill_presence_enabled: bool = Field(
+        default=False,
+        validation_alias="AURA_SKILL_PRESENCE_ENABLED",
+        description="P2-20: skills share the tools' presence budget (full: instructions in "
+                    "context, stub: one line, absent) and load_skill brings one to full for the "
+                    "rest of the turn. Also needs tool_presence_enabled, skills_v2_enabled and "
+                    "skill_selection_enabled. Off means today's skill index and chosen body.",
+    )
+    skill_presence_unscored_tool_score: float = Field(
+        default=0.7,
+        ge=0.0,
+        le=2.0,
+        validation_alias="AURA_SKILL_PRESENCE_UNSCORED_TOOL_SCORE",
+        description="P2-20: score a ranked tool counts as in the shared pool when its ranking "
+                    "has no score (select_tools without embeddings, Striatum). A skill scores "
+                    "cosine + tool_selection_success_weight x success rate (0.5 under 3 uses), "
+                    "the same formula as a scored tool, and takes a tool's slot only when higher.",
+    )
+    # P2-34: learning library (concept cards, separate from personal memory).
+    library_enabled: bool = Field(
+        default=False,
+        validation_alias="AURA_LIBRARY_ENABLED",
+        description="P2-34: the learning library: the learn and library_lookup tools, cards offered like skills in the presence pool, and the dreaming review. Off means none of it exists.",
+    )
+    library_review_days_fast: int = Field(
+        default=183,
+        ge=1,
+        validation_alias="AURA_LIBRARY_REVIEW_DAYS_FAST",
+        description="P2-34: days until review for a card tagged with a fast-moving domain (about 6 months).",
+    )
+    library_review_days_slow: int = Field(
+        default=730,
+        ge=1,
+        validation_alias="AURA_LIBRARY_REVIEW_DAYS_SLOW",
+        description="P2-34: days until review for any other card (about 2 years).",
+    )
+    library_fast_tags: list[str] = Field(
+        default_factory=lambda: ["ai", "security", "frameworks"],
+        validation_alias="AURA_LIBRARY_FAST_TAGS",
+        description="P2-34: domain tags of fast-moving fields, as a JSON list (lower case).",
+    )
+    library_never_applied_days: int = Field(
+        default=183,
+        ge=1,
+        validation_alias="AURA_LIBRARY_NEVER_APPLIED_DAYS",
+        description="P2-34: a card never applied this many days after it was learned is listed for review.",
+    )
+    library_lookup_max_results: int = Field(
+        default=5,
+        ge=1,
+        le=20,
+        validation_alias="AURA_LIBRARY_LOOKUP_MAX_RESULTS",
+        description="P2-34: most cards library_lookup returns.",
+    )
+    library_card_cap: int = Field(
+        default=500,
+        ge=1,
+        validation_alias="AURA_LIBRARY_CARD_CAP",
+        description="P2-34: most cards read for one search or presence pass.",
+    )
+    library_presence_max: int = Field(
+        default=3,
+        ge=0,
+        validation_alias="AURA_LIBRARY_PRESENCE_MAX",
+        description="P2-34: most cards offered to one turn in the shared presence pool.",
+    )
+    library_presence_full_max: int = Field(
+        default=1,
+        ge=0,
+        validation_alias="AURA_LIBRARY_PRESENCE_FULL_MAX",
+        description="P2-34: most offered cards that carry their body (may be full); the others are one-line stubs.",
+    )
+    library_presence_score_scale: float = Field(
+        default=4.0,
+        gt=0.0,
+        validation_alias="AURA_LIBRARY_PRESENCE_SCORE_SCALE",
+        description="P2-34: a keyword match score is divided by this (capped at 1.0) to sit on the tools and skills score scale.",
+    )
+    library_presence_min_score: float = Field(
+        default=0.3,
+        ge=0.0,
+        le=2.0,
+        validation_alias="AURA_LIBRARY_PRESENCE_MIN_SCORE",
+        description="P2-34: lowest scaled score at which a card is offered in the presence pool.",
+    )
+    library_body_max_chars: int = Field(
+        default=2400,
+        ge=200,
+        validation_alias="AURA_LIBRARY_BODY_MAX_CHARS",
+        description="P2-34: longest card body (the full presence text) in characters.",
+    )
+    library_distill_max_cards: int = Field(
+        default=3,
+        ge=1,
+        le=10,
+        validation_alias="AURA_LIBRARY_DISTILL_MAX_CARDS",
+        description="P2-34: most cards one learn call distils.",
+    )
+    library_distill_max_tokens: int = Field(
+        default=1500,
+        ge=100,
+        validation_alias="AURA_LIBRARY_DISTILL_MAX_TOKENS",
+        description="P2-34: token limit of the L3 distillation call.",
+    )
+    library_material_max_chars: int = Field(
+        default=12000,
+        ge=500,
+        validation_alias="AURA_LIBRARY_MATERIAL_MAX_CHARS",
+        description="P2-34: longest research report or pasted material given to the distillation.",
+    )
+    library_research_budget_usd: float = Field(
+        default=0.25,
+        gt=0.0,
+        validation_alias="AURA_LIBRARY_RESEARCH_BUDGET_USD",
+        description="P2-34: spend limit of one learn research (task graph on Titan, tool loop elsewhere).",
+    )
+    library_research_minutes: int = Field(
+        default=10,
+        ge=1,
+        validation_alias="AURA_LIBRARY_RESEARCH_MINUTES",
+        description="P2-34: time limit in minutes of one learn research.",
+    )
+    library_pending_max_age_days: int = Field(
+        default=3,
+        ge=1,
+        validation_alias="AURA_LIBRARY_PENDING_MAX_AGE_DAYS",
+        description="P2-34: a learn research on Titan still unfinished after this many days is given up.",
+    )
+    library_review_max_per_cycle: int = Field(
+        default=3,
+        ge=0,
+        validation_alias="AURA_LIBRARY_REVIEW_MAX_PER_CYCLE",
+        description="P2-34: most review proposals one dreaming cycle puts on the agenda (refreshes first, then the never-applied list as one item).",
+    )
     # =========================================================================
     # TIER PROFILES (P2-03)
     # =========================================================================
@@ -1710,6 +1845,51 @@ class Settings(BaseSettings):
         validation_alias="AURA_TASK_GIT_AUTHOR_EMAIL",
         description="Author and committer email of the commit Aura makes in a code node's worktree.",
     )
+    review_triggers_enabled: bool = Field(
+        default=False,
+        validation_alias="AURA_REVIEW_TRIGGERS_ENABLED",
+        description="P2-35: standing reviewer skills. Skills with a code-change trigger (path globs, "
+                    "content patterns) add their checklist and linked concept cards to a code node's "
+                    "aura-review brief when the node's diff matches, and the review must answer every "
+                    "item. Also seeds the built-in 'security review' skill. Off means the review brief "
+                    "is exactly as before and no diff is read for it.",
+    )
+    review_trigger_max_diff_chars: int = Field(
+        default=200_000, ge=1_000, validation_alias="AURA_REVIEW_TRIGGER_MAX_DIFF_CHARS",
+        description="P2-35: the diff text matched against review triggers is cut to this many characters.",
+    )
+    review_trigger_max_files: int = Field(
+        default=300, ge=1, validation_alias="AURA_REVIEW_TRIGGER_MAX_FILES",
+        description="P2-35: most changed files of one diff matched against review triggers.",
+    )
+    review_trigger_max_line_chars: int = Field(
+        default=2_000, ge=40, validation_alias="AURA_REVIEW_TRIGGER_MAX_LINE_CHARS",
+        description="P2-35: each added diff line is cut to this many characters before content patterns run.",
+    )
+    review_trigger_max_pattern_chars: int = Field(
+        default=200, ge=8, validation_alias="AURA_REVIEW_TRIGGER_MAX_PATTERN_CHARS",
+        description="P2-35: longer path globs or content patterns of a skill are ignored.",
+    )
+    review_trigger_max_skills: int = Field(
+        default=3, ge=1, validation_alias="AURA_REVIEW_TRIGGER_MAX_SKILLS",
+        description="P2-35: most triggered skills whose checklists go into one review brief.",
+    )
+    review_trigger_max_items: int = Field(
+        default=12, ge=1, validation_alias="AURA_REVIEW_TRIGGER_MAX_ITEMS",
+        description="P2-35: most checklist items taken from one triggered skill.",
+    )
+    review_trigger_max_reasons: int = Field(
+        default=5, ge=1, validation_alias="AURA_REVIEW_TRIGGER_MAX_REASONS",
+        description="P2-35: most match reasons (file and pattern) listed per triggered skill.",
+    )
+    review_trigger_max_cards: int = Field(
+        default=3, ge=0, validation_alias="AURA_REVIEW_TRIGGER_MAX_CARDS",
+        description="P2-35: most linked concept cards added to the review brief per triggered skill.",
+    )
+    review_trigger_card_max_chars: int = Field(
+        default=1_200, ge=100, validation_alias="AURA_REVIEW_TRIGGER_CARD_MAX_CHARS",
+        description="P2-35: each linked concept card in the review brief is cut to this many characters.",
+    )
     task_research_model: str = Field(
         default="",
         validation_alias="AURA_TASK_RESEARCH_MODEL",
@@ -1812,9 +1992,12 @@ class Settings(BaseSettings):
         description="Command to run opencode as a JSON list. Empty means ['opencode'] from PATH.",
     )
     opencode_version_pin: str = Field(
-        default="2.3.2",
+        default="2.5.1",
         validation_alias="AURA_OPENCODE_VERSION_PIN",
-        description="Pinned major.minor.patch version. Refuses other major versions.",
+        description=(
+            "Pinned major.minor.patch version (FU-10: 2.5.1). Refuses other major versions and "
+            "versions older than the pin; a newer minor/patch starts with a warning."
+        ),
     )
     opencode_host: str = Field(
         default="127.0.0.1",
@@ -1859,6 +2042,18 @@ class Settings(BaseSettings):
         default="http://127.0.0.1:8787/v1",
         validation_alias="AURA_OPENCODE_ROUTER_BASE_URL",
         description="Base URL for the sluice provider (OpenCode router).",
+    )
+    # FU-10: the built-in OpenCode browser needs the desktop app attached, so Aura's
+    # headless `opencode serve` gets Playwright MCP instead (aura-build only, "ask").
+    opencode_browser_enabled: bool = Field(
+        default=True,
+        validation_alias="AURA_OPENCODE_BROWSER_ENABLED",
+        description="Add the Playwright MCP browser to Aura's generated OpenCode config, for aura-build only (each call asks).",
+    )
+    opencode_browser_command: list[str] = Field(
+        default_factory=lambda: ["npx", "-y", "@playwright/mcp@0.0.86", "--headless", "--isolated"],
+        validation_alias="AURA_OPENCODE_BROWSER_COMMAND",
+        description="Command (JSON list) for the Playwright MCP server. Add '--browser','msedge' if Chrome is not installed.",
     )
 
     # =========================================================================
@@ -3110,6 +3305,126 @@ class Settings(BaseSettings):
         ge=1,
         validation_alias="AURA_STRIATUM_LEARN_MAX_CONVERSATIONS",
         description="P2-24: conversations whose last tools are kept in memory for the recent-tool features.",
+    )
+    # P2-26: Striatum dreaming steps (replay, imagination warm-up, habit candidates). They run
+    # only inside the dreaming cycle and only while striatum_mode is not off.
+    striatum_example_retention_days: int = Field(
+        default=30,
+        ge=1,
+        validation_alias="AURA_STRIATUM_EXAMPLE_RETENTION_DAYS",
+        description="P2-26: days a labelled owner turn row (feature hashes, labels, called tools) is kept for replay and habit mining.",
+    )
+    striatum_replay_window_hours: float = Field(
+        default=24.0,
+        gt=0.0,
+        validation_alias="AURA_STRIATUM_REPLAY_WINDOW_HOURS",
+        description="P2-26: the dream replays labelled turns not yet replayed from this many hours back (the day's turns).",
+    )
+    striatum_replay_max_turns: int = Field(
+        default=500,
+        ge=0,
+        validation_alias="AURA_STRIATUM_REPLAY_MAX_TURNS",
+        description="P2-26: most turns replayed in one dream (oldest first).",
+    )
+    striatum_replay_lr_scale: float = Field(
+        default=1.0,
+        ge=0.0,
+        validation_alias="AURA_STRIATUM_REPLAY_LR_SCALE",
+        description="P2-26: learning-rate multiplier of a replayed label, times the label's own rate (a miss keeps its striatum_miss_lr_scale, so it weighs double).",
+    )
+    striatum_imagine_count: int = Field(
+        default=20,
+        ge=1,
+        validation_alias="AURA_STRIATUM_IMAGINE_COUNT",
+        description="P2-26: situations the Sage model writes per new or changed tool, for each side (needed and near misses).",
+    )
+    striatum_imagine_max_per_dream: int = Field(
+        default=3,
+        ge=0,
+        validation_alias="AURA_STRIATUM_IMAGINE_MAX_PER_DREAM",
+        description="P2-26: most tools warmed up per dream (one Sage call each); the rest wait for the next dream.",
+    )
+    striatum_imagine_lr_scale: float = Field(
+        default=0.5,
+        ge=0.0,
+        validation_alias="AURA_STRIATUM_IMAGINE_LR_SCALE",
+        description="P2-26: learning-rate multiplier of an imagined example (half rate).",
+    )
+    striatum_imagine_label_needed: float = Field(
+        default=1.0,
+        ge=0.0,
+        le=1.0,
+        validation_alias="AURA_STRIATUM_IMAGINE_LABEL_NEEDED",
+        description="P2-26: label of an imagined situation where the tool is needed.",
+    )
+    striatum_imagine_label_near_miss: float = Field(
+        default=0.0,
+        ge=0.0,
+        le=1.0,
+        validation_alias="AURA_STRIATUM_IMAGINE_LABEL_NEAR_MISS",
+        description="P2-26: label of an imagined near miss (looks relevant, is not).",
+    )
+    striatum_imagine_max_chars: int = Field(
+        default=300,
+        ge=1,
+        validation_alias="AURA_STRIATUM_IMAGINE_MAX_CHARS",
+        description="P2-26: an imagined situation is cut to this many characters.",
+    )
+    striatum_imagine_max_tokens: int = Field(
+        default=2000,
+        ge=1,
+        validation_alias="AURA_STRIATUM_IMAGINE_MAX_TOKENS",
+        description="P2-26: max output tokens of the imagination Sage call.",
+    )
+    striatum_imagine_temperature: float = Field(
+        default=0.7,
+        ge=0.0,
+        le=2.0,
+        validation_alias="AURA_STRIATUM_IMAGINE_TEMPERATURE",
+        description="P2-26: temperature of the imagination Sage call.",
+    )
+    striatum_imagine_timeout_seconds: float = Field(
+        default=90.0,
+        gt=0.0,
+        validation_alias="AURA_STRIATUM_IMAGINE_TIMEOUT_SECONDS",
+        description="P2-26: timeout of the imagination Sage call; a timeout skips the tool until the next dream.",
+    )
+    striatum_habit_min_count: int = Field(
+        default=5,
+        ge=2,
+        validation_alias="AURA_STRIATUM_HABIT_MIN_COUNT",
+        description="P2-26: turns in which a tool sequence must occur (same order) to become a macro skill candidate.",
+    )
+    striatum_habit_window_days: int = Field(
+        default=14,
+        ge=1,
+        validation_alias="AURA_STRIATUM_HABIT_WINDOW_DAYS",
+        description="P2-26: days of labelled turns mined for habit candidates.",
+    )
+    striatum_habit_min_len: int = Field(
+        default=2,
+        ge=2,
+        validation_alias="AURA_STRIATUM_HABIT_MIN_LEN",
+        description="P2-26: shortest tool sequence mined.",
+    )
+    striatum_habit_max_len: int = Field(
+        default=4,
+        ge=2,
+        validation_alias="AURA_STRIATUM_HABIT_MAX_LEN",
+        description="P2-26: longest tool sequence mined.",
+    )
+    striatum_habit_max_per_dream: int = Field(
+        default=3,
+        ge=0,
+        validation_alias="AURA_STRIATUM_HABIT_MAX_PER_DREAM",
+        description="P2-26: most habit candidates put on the agenda per dream.",
+    )
+    striatum_habit_priority: float = Field(
+        default=0.4,
+        ge=0.0,
+        le=1.0,
+        validation_alias="AURA_STRIATUM_HABIT_PRIORITY",
+        description="P2-26: agenda priority of a macro skill proposal.",
     )
 
     # P2-18: L3 prompt in cache order (stable prefix first), cache hints, 7.1 budgets.

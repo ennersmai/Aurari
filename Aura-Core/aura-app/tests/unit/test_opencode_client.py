@@ -406,13 +406,11 @@ class TestOpenCodeClient:
             json={
                 "data": [
                     {
-                        "data": {
-                            "id": "per_123",
-                            "sessionID": "ses_123",
-                            "action": "write",
-                            "resources": ["/tmp/file.txt"],
-                            "message": "Allow writing?",
-                        }
+                        "id": "per_123",
+                        "sessionID": "ses_123",
+                        "action": "write",
+                        "resources": ["/tmp/file.txt"],
+                        "message": "Allow writing?",
                     }
                 ]
             },
@@ -487,27 +485,20 @@ class TestOpenCodeClient:
             200,
             json={
                 "data": [
+                    # FileDiff.Info (openapi-v2.5.1.json)
                     {
-                        "path": "/tmp/file1.py",
-                        "hunks": [
-                            {
-                                "lines": [
-                                    {"type": "add", "content": "new line 1"},
-                                    {"type": "add", "content": "new line 2"},
-                                    {"type": "remove", "content": "old line"},
-                                ]
-                            }
-                        ]
+                        "file": "/tmp/file1.py",
+                        "patch": "@@ -1 +1,2 @@\n-old line\n+new line 1\n+new line 2\n",
+                        "additions": 2,
+                        "deletions": 1,
+                        "status": "modified",
                     },
                     {
-                        "path": "/tmp/file2.py",
-                        "hunks": [
-                            {
-                                "lines": [
-                                    {"type": "add", "content": "another addition"},
-                                ]
-                            }
-                        ]
+                        "file": "/tmp/file2.py",
+                        "patch": "@@ -0,0 +1 @@\n+another addition\n",
+                        "additions": 1,
+                        "deletions": 0,
+                        "status": "added",
                     },
                 ]
             },
@@ -519,8 +510,15 @@ class TestOpenCodeClient:
             200,
             json={
                 "data": [
+                    # Session.Message.Assistant: content is a list of parts
                     {
-                        "content": "I've created two files with the changes you requested.",
+                        "id": "msg_1",
+                        "type": "assistant",
+                        "time": {"created": 1},
+                        "content": [
+                            {"type": "reasoning", "text": "thinking"},
+                            {"type": "text", "text": "I've created two files with the changes you requested."},
+                        ],
                     }
                 ]
             },
