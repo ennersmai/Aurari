@@ -3464,3 +3464,23 @@ Every item in wave 5 ships behind a flag with an ablation test, and is removed i
 - **Files:** `src/aura/executor/code_node.py` (`_review`), `src/aura/executor/review_triggers.py`, `tests/unit/test_review_triggers.py`
 - **Change:** when the review verdict is PASS but checklist items are unanswered, send one follow-up prompt in the same review session listing only the missing ids and asking for `CHECK <id>: OK | ISSUE | N/A: <note>` lines; parse again. Still missing after that: fail as today. At most one follow-up per review (config Field for the count, default 1).
 - **Tests:** a missing item answered on follow-up passes; still missing fails with the same reason; no follow-up when nothing is missing; flag off unchanged.
+
+---
+
+**FU-13 Tighten two OpenCode permissions found in FU-10**
+- **Tier:** frontier (Opus: permissions)
+- **Depends on:** FU-10
+- **Files:** `src/aura/connections/opencode_agents.py`, `src/aura/connections/opencode_client.py` (`answer_permission`), `src/aura/executor/policy.py` if needed, tests
+- **Change:**
+  1. Add `subagent deny` to every Aura agent's rules (lead, build, explore, review): Aura creates child sessions herself (D4), so no OpenCode agent may start one on its own.
+  2. `answer_permission(allow=True)` replies "once" instead of "always", so each approval covers one call (the owner is asked again next time). Keep "always" only where an existing, documented flow relies on it (state which, if any).
+- **Tests:** generated config denies `subagent` for every agent; an approved permission is answered "once"; existing delegation and code-node tests still pass.
+
+---
+
+**FU-14 Semantic matching for library cards**
+- **Tier:** bulk (Sonnet)
+- **Depends on:** P2-34, P2-37
+- **Files:** `src/aura/engines/library/search.py`, `src/aura/engines/library/store.py` (store a card embedding on write), schema (`option<array<float>>`), `tests/unit/test_library.py`, `tests/scenarios/test_transfer_embedded.py`
+- **Change:** card ranking (presence and `library_lookup`) adds embedding similarity between the turn message and the card (title + summary + key rules), using the same embeddings client and the same score blend as skill presence (cosine plus the keyword score), so a request that shares meaning but not words with a card still surfaces it. No model call beyond the existing embedding. Cards without an embedding fall back to keywords.
+- **Tests:** the P2-37 AI-dev prompt in its original wording ("asks the model to pull the invoice total...") surfaces the card; unrelated filler turns still surface nothing; keyword-only fallback unchanged.

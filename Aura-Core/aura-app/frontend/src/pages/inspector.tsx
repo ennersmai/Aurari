@@ -2,16 +2,19 @@ import React, { useCallback, useEffect, useState } from 'react';
 import Head from 'next/head';
 import { GlassCard } from '../components/ui';
 import { Constellation } from '../components/inspector/Constellation';
-import { EmotionTab, GoalsTab, DecisionsTab, LearningTab } from '../components/inspector/MindTabs';
+import { EmotionTab, GoalsTab, DecisionsTab, LearningTab, CreativityTab, StriatumTab, ConfidenceTab, LibraryTab } from '../components/inspector/MindTabs';
 import { TurnList, TurnDetailView } from '../components/inspector/TurnViews';
 import { fetchTurn, fetchTurns, type TurnDetail, type TurnSummary } from '../services/inspectorService';
 
 const PAGE = 25;
 
-type TabKey = 'turns' | 'constellation' | 'emotion' | 'goals' | 'decisions' | 'learning';
+type TabKey = 'turns' | 'constellation' | 'emotion' | 'goals' | 'decisions' | 'learning'
+  | 'creativity' | 'striatum' | 'confidence' | 'library';
 const TABS: ReadonlyArray<readonly [TabKey, string, string]> = [
   ['turns', 'Turns', 'decisions'], ['constellation', 'Constellation', 'memory'], ['emotion', 'Emotion', 'emotion'],
   ['goals', 'Goals and tasks', 'goals'], ['decisions', 'Decisions', 'decisions'], ['learning', 'Skills and learning', 'learning'],
+  ['creativity', 'Creativity', 'learning'], ['striatum', 'Striatum', 'tools'], ['confidence', 'Confidence', 'decisions'],
+  ['library', 'Library', 'learning'],
 ];
 
 export default function InspectorPage() {
@@ -68,6 +71,10 @@ export default function InspectorPage() {
         {tab === 'goals' && <GoalsTab />}
         {tab === 'decisions' && <DecisionsTab />}
         {tab === 'learning' && <LearningTab />}
+        {tab === 'creativity' && <CreativityTab />}
+        {tab === 'striatum' && <StriatumTab />}
+        {tab === 'confidence' && <ConfidenceTab />}
+        {tab === 'library' && <LibraryTab />}
         <div style={{ display: tab === 'turns' ? 'grid' : 'none', gridTemplateColumns: 'minmax(240px, 320px) minmax(0, 1fr)',
           gap: 'var(--space-5)', alignItems: 'start' }}>
           <GlassCard title="Turns">

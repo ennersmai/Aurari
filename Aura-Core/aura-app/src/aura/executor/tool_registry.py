@@ -172,6 +172,7 @@ BUILTIN_RISK: dict[str, Risk] = {
     "load_skill": "read",
     "learn": "write",  # P2-34
     "library_lookup": "read",  # P2-34
+    "repo_map": "write",  # P2-36: writes library cards, makes Swift calls
 }
 
 # P2-19: the one-line summary of every builtin tool (the stub text). Required for
@@ -210,9 +211,10 @@ BUILTIN_ONE_LINE: dict[str, str] = {
     "load_skill": "load a skill's full instructions by name for the rest of this turn",
     "learn": "learn a topic, link or text into the library as concept cards",
     "library_lookup": "search the library of learned concept cards by keyword or tag",
+    "repo_map": "map a registered code workspace into library cards, one per module",
 }
 
-BUILTIN_MODULES = ("chartjs", "code_executor", "consult", "council", "delegate", "diverge", "filesystem", "find_capability", "learn", "library_lookup", "load_skill", "plan_task", "recall_tools", "record_final_ideas", "record_seed_ideas", "refine_goal", "request_pursuit", "terminal", "web_search")
+BUILTIN_MODULES = ("chartjs", "code_executor", "consult", "council", "delegate", "diverge", "filesystem", "find_capability", "learn", "library_lookup", "load_skill", "plan_task", "recall_tools", "record_final_ideas", "record_seed_ideas", "refine_goal", "repo_map", "request_pursuit", "terminal", "web_search")
 
 
 def _deep_copy(value: Any) -> Any:
@@ -476,6 +478,10 @@ class ToolRegistry:
             hidden.add("load_skill")
         if not settings.library_enabled:  # P2-34
             hidden.update(("learn", "library_lookup"))
+        from aura.engines.library.repo_map import mapping_available
+
+        if not mapping_available():  # P2-36
+            hidden.add("repo_map")
         return sorted(
             (r for r in self._records.values() if r.name not in hidden),
             key=lambda r: r.name,

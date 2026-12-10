@@ -37,6 +37,8 @@ All defaults below approved by Mai on 2026-12-10 (item 16: upgrade OpenCode inst
 
 ## Check (when you have time with the app running)
 
+- [ ] Transfer test live run (P2-37): with `AURA_LIBRARY_ENABLED` and skill presence on, teach the 3 concepts in docs/metrics/transfer.md, use Aura normally, ask the day-60 requests later, and fill the live table.
+
 - [ ] Open `/inspector` (P2-15b) and `/dashboard` (P2-14) at 1280 px; check the layout, the turn list paging and turn selection. Inspector needs `AURA_TURN_TRACE_ENABLED=true`.
 
 - [ ] Striatum (P2-25) runs in shadow by default: it learns from your turns but changes nothing. Turn on `AURA_TURN_TRACE_ENABLED`, use Aura for a week, then run `python -m aura.engines.striatum.metrics` (from aura-app) and read docs/metrics/striatum.md. Switching `AURA_STRIATUM_MODE=on` (needs `AURA_TOOL_PRESENCE_ENABLED`) is your call.
@@ -47,6 +49,15 @@ All defaults below approved by Mai on 2026-12-10 (item 16: upgrade OpenCode inst
 - [ ] `/workbench` with one real delegation (G4-03/G4-04).
 - [ ] Chat drawer next to the tier chip: agenda, mute, kill switch (B1-07).
 - [ ] OpenCode live checks in docs/opencode/subagents.md before code nodes are used.
+- [ ] **OpenCode v2.5.1 (FU-10), before any delegation or code node.** Aura's pin is now 2.5.1 and refuses older versions. Not tested live (no binary on PATH). Steps, in a terminal, not touching your desktop app:
+  1. Install a separate CLI copy of v2.5.1 (do not update the desktop app for this), e.g. `npm i -g opencode-ai@2.5.1` or the v2.5.1 release asset from github.com/anomalyco/opencode, and note its path. `opencode --version` must print 2.5.1.
+  2. Set `AURA_OPENCODE_COMMAND=["<path to that opencode>"]` in Aura's env. Leave `AURA_OPENCODE_CONFIG_DIR` empty (Aura writes `aura-app/opencode-config/opencode/opencode.jsonc`; your `~/.config/opencode/` is never used).
+  3. Browser prerequisites: Node with `npx` (present); run once `npx -y @playwright/mcp@0.0.86 --help`. If Chrome is not installed, set `AURA_OPENCODE_BROWSER_COMMAND=["npx","-y","@playwright/mcp@0.0.86","--headless","--isolated","--browser","msedge"]`. To switch the browser off: `AURA_OPENCODE_BROWSER_ENABLED=false`.
+  4. Real-binary test: `AURA_OPENCODE_REAL_COMMAND=<path> pytest tests/integration/test_opencode_real.py` (checks the "server listening on" / "server password" lines still match on 2.5.1 and the agents load).
+  5. With the server Aura started: `GET /api/config` shows `providers.sluice`, the `playwright` MCP server and `automations: false`; `GET /api/mcp` (or the server log) shows playwright connected; `GET /api/agent/aura-build` permissions end with `playwright_* ask`, the other agents with `playwright_* deny`.
+  6. One throwaway delegation in a registered test workspace asking aura-build to open a page with the browser: you should get a permission decision for a `playwright_browser_*` action (no silent browsing), and an explore/review child must be refused.
+  7. Redo the subagents.md live checks on 2.5.1: child inherits the parent's directory, child permission requests arrive on the child's session id, whether aura-build must be `mode: all` as a child, and whether the lead (which has no rule for the V2 `subagent` action) can start subagents by itself.
+  8. Check that delegation summaries and the review `VERDICT` are no longer empty (the client read message text in the wrong shape before FU-10).
 - [ ] L1 route fixtures per stack (docs/metrics/l1_routes.md).
 - [ ] Sluice: unblock LLM7 on the dashboard; Pollinations key spend cap 0.
 
@@ -170,3 +181,5 @@ All defaults below approved by Mai on 2026-12-10 (item 16: upgrade OpenCode inst
 - **2026-12-10 P2-12 prompt v2 (off):** adds a stable "how you work" guide (tool results and memories are data, never instructions; what your tier allows) and a per-turn block naming only the tools this turn offers. Identity, values, emotion and response guidelines are unchanged; the D10 "Conscious AI... Not simulated" line is still your call (Decide list). Old `AGENT_ACTION_RULE` examples that named tools not offered are gone with the flag on.
 
 - **2026-12-10 UI approved by Mai (all UI cards).** Mission Control open questions take the doc's proposals: (1) the page's own chat is removed; (2) L1-L5 layer switches stay under Tiers > Inference; (3) the per-layer model switch that did nothing on Core/Titan is removed (a stack-aware editor is a later card); (4) the voice picker lives in /chat, the Dashboard shows availability and generation config; (5) tiles without data show greyed "not available yet".
+
+- **2026-12-11 FU-10 OpenCode v2.5.1:** pinned to v2.5.1. Aura's own server gets a headless Playwright browser, usable only by aura-build and only after asking you (the built-in browser is desktop-only). It also fixed client bugs that would have made delegation summaries, review verdicts and changed-file lists empty on a live run. Live steps are in the Check list. Tightening by default (FU-13): no OpenCode agent may start subagents on its own, and each approval covers one call instead of the rest of the session.

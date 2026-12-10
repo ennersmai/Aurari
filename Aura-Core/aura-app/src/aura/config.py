@@ -1638,6 +1638,62 @@ class Settings(BaseSettings):
         validation_alias="AURA_LIBRARY_REVIEW_MAX_PER_CYCLE",
         description="P2-34: most review proposals one dreaming cycle puts on the agenda (refreshes first, then the never-applied list as one item).",
     )
+    # P2-36 repo map: one library card per module of a registered workspace.
+    repo_map_enabled: bool = Field(
+        default=False,
+        validation_alias="AURA_REPO_MAP_ENABLED",
+        description="P2-36: the repo_map tool (Swift cards per module of a registered workspace, "
+                    "tagged repo:<workspace>), the dreaming refresh of mapped workspaces, and the "
+                    "module cards in aura-lead briefs. Needs library_enabled; mapping also needs "
+                    "consult_enabled and a tier with helper calls. Off means none of it exists and "
+                    "briefs are unchanged.",
+    )
+    repo_map_max_modules: int = Field(
+        default=200, ge=1, le=5000, validation_alias="AURA_REPO_MAP_MAX_MODULES",
+        description="P2-36: most modules (directories with code) listed per workspace.",
+    )
+    repo_map_max_modules_per_run: int = Field(
+        default=12, ge=1, le=500, validation_alias="AURA_REPO_MAP_MAX_MODULES_PER_RUN",
+        description="P2-36: most module cards (Swift calls) one repo_map run writes; the rest are "
+                    "mapped by the next run. One more call writes the whole-repo card.",
+    )
+    repo_map_parallelism: int = Field(
+        default=4, ge=1, le=32, validation_alias="AURA_REPO_MAP_PARALLELISM",
+        description="P2-36: most Swift calls of one repo_map run in flight at once.",
+    )
+    repo_map_files_per_module: int = Field(
+        default=4, ge=1, le=50, validation_alias="AURA_REPO_MAP_FILES_PER_MODULE",
+        description="P2-36: most key files sent (as consult file refs) per module; also capped by consult_max_refs.",
+    )
+    repo_map_files_listed: int = Field(
+        default=40, ge=0, le=1000, validation_alias="AURA_REPO_MAP_FILES_LISTED",
+        description="P2-36: most file names of a module listed (names only) in its prompt.",
+    )
+    repo_map_helper_max_tokens: int = Field(
+        default=700, ge=50, le=8000, validation_alias="AURA_REPO_MAP_HELPER_MAX_TOKENS",
+        description="P2-36: most tokens a Swift module or repo card answer may have.",
+    )
+    repo_map_helper_temperature: float = Field(
+        default=0.2, ge=0.0, le=2.0, validation_alias="AURA_REPO_MAP_HELPER_TEMPERATURE",
+        description="P2-36: sampling temperature of the repo_map Swift calls.",
+    )
+    repo_map_git_timeout_seconds: float = Field(
+        default=30.0, gt=0.0, le=600.0, validation_alias="AURA_REPO_MAP_GIT_TIMEOUT_SECONDS",
+        description="P2-36: time limit of one read-only git call of repo_map.",
+    )
+    repo_map_brief_max_cards: int = Field(
+        default=4, ge=0, le=50, validation_alias="AURA_REPO_MAP_BRIEF_MAX_CARDS",
+        description="P2-36: most module cards put in one aura-lead brief (the whole-repo card comes on top).",
+    )
+    repo_map_code_extensions: list[str] = Field(
+        default_factory=lambda: [
+            ".py", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".go", ".rs", ".java", ".kt",
+            ".c", ".h", ".cc", ".cpp", ".hpp", ".cs", ".rb", ".php", ".swift", ".scala", ".sh",
+            ".sql", ".surql", ".vue", ".svelte",
+        ],
+        validation_alias="AURA_REPO_MAP_CODE_EXTENSIONS",
+        description="P2-36: file extensions that make a directory a module, as a JSON list.",
+    )
     # =========================================================================
     # TIER PROFILES (P2-03)
     # =========================================================================
@@ -1853,6 +1909,12 @@ class Settings(BaseSettings):
                     "aura-review brief when the node's diff matches, and the review must answer every "
                     "item. Also seeds the built-in 'security review' skill. Off means the review brief "
                     "is exactly as before and no diff is read for it.",
+    )
+    review_checklist_followups: int = Field(
+        default=1, ge=0, le=3, validation_alias="AURA_REVIEW_CHECKLIST_FOLLOWUPS",
+        description="FU-12: when a review says PASS but left standing-checklist items unanswered, send "
+                    "this many follow-up prompts (in the same review session) listing only the missing "
+                    "ids. 0 fails such a review at once, as before FU-12.",
     )
     review_trigger_max_diff_chars: int = Field(
         default=200_000, ge=1_000, validation_alias="AURA_REVIEW_TRIGGER_MAX_DIFF_CHARS",

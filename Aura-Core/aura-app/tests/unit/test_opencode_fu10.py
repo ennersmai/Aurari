@@ -142,7 +142,7 @@ class TestClientShapes:
         assert body == {"text": "do the thing"}
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("allow,decision", [(True, "always"), (False, "reject")])
+    @pytest.mark.parametrize("allow,decision", [(True, "once"), (False, "reject")])
     async def test_permission_reply_body(self, spec: dict, allow: bool, decision: str) -> None:
         path = "/api/session/ses_1/permission/per_1/reply"
         server = _SpecServer(spec, {("POST", path): {}, ("GET", "/api/info"): {"version": "2.5.1"}})
@@ -338,7 +338,9 @@ class TestGeneratedConfig:
     def test_existing_permissions_unchanged_apart_from_browser(self) -> None:
         defs = agent_definitions()
         for agent_id, agent in defs.items():
-            others = [r for r in agent["permissions"] if r["action"] not in (BROWSER_MCP_ACTION, "browser")]
+            others = [
+                r for r in agent["permissions"] if r["action"] not in (BROWSER_MCP_ACTION, "browser", "subagent")
+            ]
             effects = {r["action"]: r["effect"] for r in others}
             if agent_id == "aura-build":
                 assert effects["edit"] == "allow" and effects["shell"] == "ask" and effects["bash"] == "ask"

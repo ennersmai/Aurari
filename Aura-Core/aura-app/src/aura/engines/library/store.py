@@ -193,6 +193,17 @@ class CardStore:
             "SELECT * FROM concept_card ORDER BY learned_at DESC LIMIT $limit", {"limit": int(limit)}))
         return [_to_card(r) for r in rows]
 
+    async def list_by_tag(self, tag: str, limit: int | None = None) -> list[Card]:
+        """Cards carrying ``tag`` (cleaned like stored tags), by title."""
+        cleaned = clean_tags([tag])
+        if not cleaned:
+            return []
+        limit = settings.library_card_cap if limit is None else limit
+        rows = extract_rows(await self.db.query(
+            "SELECT * FROM concept_card WHERE domain_tags CONTAINS $tag ORDER BY title_key ASC LIMIT $limit",
+            {"tag": cleaned[0], "limit": int(limit)}))
+        return [_to_card(r) for r in rows]
+
     async def delete(self, card_id: str) -> bool:
         if await self.get(card_id) is None:
             return False

@@ -442,7 +442,8 @@ class TestOpenCodeClient:
         assert req.url.path == "/api/session/ses_123/permission/per_123/reply"
 
         body = json.loads(req.content)
-        assert body["decision"] == "always"
+        # FU-13: one approval covers one call.
+        assert body["decision"] == "once"
 
     @pytest.mark.asyncio
     async def test_answer_permission_reject(

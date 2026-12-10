@@ -15,7 +15,11 @@ step catches its own errors; nothing here can break the dream.
    its descriptor fingerprint (name, one-liner, description, tags) differs from the
    one stored in ``striatum_imagined``. The very first run only records the
    fingerprints of every registered tool (a baseline, no calls): the card asks for
-   tools created or changed since the last dream, not for the whole registry. For
+   tools created or changed since the last dream, not for the whole registry. FU-11:
+   live skills and library cards are channels too (``skill:<name>``, ``card:<title>``,
+   only while skill presence, and for cards the library, is on); they get their own
+   baseline the first dream they are channels and then share the same queue, the same
+   ``may_initiate`` gate (ref: the channel name) and the same per-dream cap. For
    at most ``striatum_imagine_max_per_dream`` of them per dream, one Sage call
    (``settings.sage_model_for()``, through the dream's ``LLMLayers.plain_call_with_usage``;
    a dream without model layers makes no call and the tools wait)
@@ -50,6 +54,7 @@ import json
 import logging
 from collections import Counter
 from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
@@ -58,7 +63,7 @@ from aura.config import settings
 from aura.db.query_utils import extract_rows, to_record_id
 from aura.engines.striatum import examples
 from aura.engines.striatum import learn
-from aura.engines.striatum.features import TurnContext, descriptor_for_tool, featurize
+from aura.engines.striatum.features import ChannelDescriptor, TurnContext, descriptor_for_tool, featurize
 
 logger = logging.getLogger(__name__)
 
@@ -146,24 +151,105 @@ async def _mark_imagined(name: str, fp: str, state: str, n: int, now: datetime, 
     }})
 
 
+@dataclass(frozen=True)
+class SkillChannelRecord:
+    """A live skill or library card as an imagination candidate (FU-11).
+
+    ``name`` is the channel (``skill:<name>`` / ``card:<title>``), what the fingerprint,
+    the prompt and the stored rows use; ``presence_name`` is the skill name or
+    ``card: <title>`` the descriptor is built from."""
+
+    name: str
+    presence_name: str
+    one_line: str = ""
+    tags: tuple[str, ...] = ()
+    description: str = ""
+
+    def descriptor(self) -> ChannelDescriptor:
+        return learn.skill_descriptor(self.presence_name, self.one_line, self.tags)
+
+
+# Marker rows: the skills (or cards) baseline was taken (they are channels since FU-11).
+_BASELINE_MARKERS = {"skill": "baseline:skills", "card": "baseline:cards"}
+
+
+async def skill_channel_records(db: Any = None) -> dict[str, list[SkillChannelRecord]]:
+    """Live skills and library cards by kind, only for the kinds that are channels now:
+    skills with skill presence on, cards with skill presence and the library on.
+    A store error leaves that kind out (it waits for the next dream)."""
+    from aura.executor.tool_presence import skill_presence_on
+
+    out: dict[str, list[SkillChannelRecord]] = {}
+    if not skill_presence_on():
+        return out
+    try:
+        from aura.engines.learning.skill_index import live_stubs
+        from aura.engines.learning.skill_store import SkillStore
+
+        out["skill"] = [
+            SkillChannelRecord(learn.skill_channel(s.name), s.name, s.one_line, tuple(s.tags))
+            for s in await live_stubs(SkillStore(_db(db)))
+        ]
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("striatum dream: live skills unavailable: %s", exc)
+    if settings.library_enabled:
+        try:
+            from aura.engines.library.search import card_descriptors
+            from aura.engines.library.store import CardStore
+
+            out["card"] = [
+                SkillChannelRecord(learn.skill_channel(d.name), d.name, d.one_line, tuple(d.tags))
+                for d in await card_descriptors(CardStore(_db(db)))
+            ]
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("striatum dream: library cards unavailable: %s", exc)
+    return out
+
+
+def _descriptor_of(record: Any) -> ChannelDescriptor:
+    if isinstance(record, SkillChannelRecord):
+        return record.descriptor()
+    return descriptor_for_tool(record)
+
+
+def _ref_of(record: Any) -> str:
+    return record.name if isinstance(record, SkillChannelRecord) else f"tool:{record.name}"
+
+
 async def changed_tools(*, now: datetime | None = None, db: Any = None) -> list[Any]:
-    """Registered tools whose fingerprint is new or changed, by name. The first run
-    (no fingerprint stored at all) records a baseline and returns nothing."""
+    """Registered tools, then live skills and cards (FU-11), whose fingerprint is new or
+    changed, by name. The first run (no fingerprint stored at all) records a baseline of
+    the tools and returns nothing. Skills and cards get their own baseline the first
+    dream they are channels (a marker row per kind), so turning skill presence on does
+    not warm up every existing skill at once."""
     from aura.executor.tool_registry import get_tool_registry
 
     now = now or get_clock().now()
     records = sorted(
         (r for r in get_tool_registry().all() if r.name not in learn.META_TOOLS), key=lambda r: r.name
     )
+    kinds = await skill_channel_records(db)
     stored = {
         r["channel"]: r.get("fingerprint")
         for r in extract_rows(await _db(db).query(f"SELECT channel, fingerprint FROM {IMAGINED_TABLE}"))
     }
-    if not stored:
+    first = not stored
+    out: list[Any] = []
+    if first:
         for r in records:
             await _mark_imagined(r.name, fingerprint(r), "baseline", 0, now, db)
-        return []
-    return [r for r in records if stored.get(r.name) != fingerprint(r)]
+    else:
+        out = [r for r in records if stored.get(r.name) != fingerprint(r)]
+    for kind, items in kinds.items():
+        items = sorted(items, key=lambda r: r.name)
+        marker = _BASELINE_MARKERS[kind]
+        if first or marker not in stored:
+            for r in items:
+                await _mark_imagined(r.name, fingerprint(r), "baseline", 0, now, db)
+            await _mark_imagined(marker, "", "baseline_marker", 0, now, db)
+            continue
+        out.extend(r for r in items if stored.get(r.name) != fingerprint(r))
+    return out
 
 
 def _tool_text(record: Any) -> str:
@@ -255,7 +341,7 @@ async def imagine(
     system = IMAGINE_SYSTEM.format(n=settings.striatum_imagine_count)
     for record in todo[:budget]:
         name, fp = record.name, fingerprint(record)
-        ref = f"tool:{name}"
+        ref = _ref_of(record)
         decision = await controls.may_initiate(
             "sage_call", now=now, source="striatum_dream:imagine", refs=[ref], spend=True, db=db,
         )
@@ -282,7 +368,7 @@ async def imagine(
         for i in range(max(len(pos), len(neg))):
             mixed.extend(ex for ex in (pos[i] if i < len(pos) else None, neg[i] if i < len(neg) else None) if ex)
         mixed = [ex for ex in mixed if ex[0]]
-        model.ensure_channel(name, descriptor_for_tool(record), now)
+        model.ensure_channel(name, _descriptor_of(record), now)
         lr = s.striatum_imagine_lr_scale
         n = await learn._apply(model, store, [(name, x, y, lr) for x, y, _ in mixed], now)
         await examples.delete_imagined(name, db=db)

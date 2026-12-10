@@ -215,6 +215,26 @@ async def test_learn_turn_updates_and_records_on_the_trace(_env, monkeypatch):
     assert _begin().situation.recent_tools == (("generate_chart", True), ("web_search", False))
 
 
+async def test_presence_records_top_contributions_per_channel_with_masked_words(_env, monkeypatch):
+    monkeypatch.setattr(settings, "turn_trace_enabled", True)
+    trace, token = turn_trace.start(stream=False)
+    try:
+        presence = ToolPresence(full=[_rec("web_search")], stubs=[], pool={n: _rec(n) for n in ("web_search", "read_file")})
+        pool = list(presence.pool.values())
+        turn = _begin(message="weather in berlin", presence=presence, pool=pool)
+        turn.calls.append(("web_search", True))
+        await learn.learn_turn(turn)
+        await learn.learn_turn(_begin(message="weather in berlin", presence=presence, pool=pool))
+    finally:
+        turn_trace.detach(token)
+    pres = trace.striatum["presence"]
+    assert pres["scores"] and set(pres["why"]) <= set(pres["scores"])
+    for rows in pres["why"].values():
+        assert len(rows) <= 5
+        assert all(isinstance(r["contribution"], float) for r in rows)
+        assert "berlin" not in repr(rows)
+
+
 async def test_trace_words_setting_shows_words(_env, monkeypatch):
     monkeypatch.setattr(settings, "turn_trace_enabled", True)
     monkeypatch.setattr(settings, "striatum_trace_words", True)

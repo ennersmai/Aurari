@@ -155,3 +155,20 @@ Unverified until the live check (FOR_MAI section 3):
   primary agent as a child, aura-build needs `mode: all`.
 - Whether the event stream is opened early enough: as in G3, Aura sends the prompt and then reads
   `GET /api/event`; a session that finishes in between would be missed and the node times out.
+
+## v2.5.1 notes (FU-10)
+
+Spec now `docs/opencode/openapi-v2.5.1.json` (line numbers above refer to the v2.3.2 file).
+- Q3: the v2.5.1 spec states that `location` "is ignored when parentID is set"; v2.4.2 notes:
+  "Moving a session also moves its subagents". So a child cannot have its own directory; the one
+  worktree per code node design stands.
+- Q1/Q4: a child's report now arrives as `<background-result kind="subagent">` (was `<subagent>`).
+  Aura does not parse it. v2.4.4 fixed "parent wakes after subagent reports".
+- V2 has a `subagent` permission action (opencode.ai/docs/permissions). Aura's agent rules do not
+  name it, and every agent starts from an allow-all base rule, so the lead may have a tool that
+  starts subagents itself. Unchanged by FU-10 (policy kept as is); check live, see FOR_MAI.
+  **FU-13:** `subagent` is denied in the global rules (covers OpenCode's built-in agents) and in every Aura agent's rules (only the browser rules follow it, and they do not match `subagent`),
+  and approved permissions are answered `once` instead of `always`.
+- Q6: v2.4.0 fixed "a subagent's pending permission request not reappearing after a reload";
+  v2.4.5: a duplicate permission request id returns 409. Replies stay per child session.
+- All live checks in this file must be redone on v2.5.1 (FOR_MAI.md, Check list).

@@ -400,7 +400,11 @@ class OpenCodeClient:
         Args:
             session_id: The session ID.
             request_id: The permission request ID.
-            allow: Whether to allow the permission.
+            allow: Whether to allow the permission. True replies "once" (FU-13): the
+                approval covers this one call, and the next call asks again. "always" would
+                make OpenCode save an allow rule for the request's `save` patterns, so later
+                calls would skip Aura's policy (and the code node's worktree check). No flow
+                relies on "always": every caller answers per request id.
 
         Raises:
             OpenCodeUnavailable: If the server is unavailable.
@@ -409,7 +413,7 @@ class OpenCodeClient:
         await self.ensure_running()
         client = await self._get_client()
 
-        decision = "always" if allow else "reject"
+        decision = "once" if allow else "reject"
         payload = {"decision": decision}
 
         try:

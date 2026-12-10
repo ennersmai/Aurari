@@ -309,3 +309,12 @@ DEFINE FIELD IF NOT EXISTS created_at ON library_pending TYPE option<datetime>;
 DEFINE FIELD IF NOT EXISTS done_at ON library_pending TYPE option<datetime>;
 DEFINE FIELD IF NOT EXISTS cards ON library_pending TYPE option<array<string>>;
 DEFINE INDEX IF NOT EXISTS library_pending_status ON library_pending FIELDS status;
+-- repo_map_state (P2-36): per workspace module, the hash of its files at HEAD when its card was
+-- written. A module whose hash is unchanged is not mapped again. module "" is the whole-repo card.
+DEFINE TABLE IF NOT EXISTS repo_map_state SCHEMAFULL;
+DEFINE FIELD IF NOT EXISTS workspace ON repo_map_state TYPE string;
+DEFINE FIELD IF NOT EXISTS module ON repo_map_state TYPE string;
+DEFINE FIELD IF NOT EXISTS hash ON repo_map_state TYPE string;
+DEFINE FIELD IF NOT EXISTS card_id ON repo_map_state TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS mapped_at ON repo_map_state TYPE option<datetime>;
+DEFINE INDEX IF NOT EXISTS repo_map_state_key ON repo_map_state FIELDS workspace, module UNIQUE;

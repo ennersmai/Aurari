@@ -751,3 +751,232 @@ async def get_learning_view(
             },
         },
     }
+
+
+# ---------------------------------------------------------------------------
+# P2-39: creativity, Striatum, confidence and library views. Read only; only what was recorded.
+
+
+def _creative_idea(row: dict) -> dict:
+    return {"id": _sid(row["id"]), "text": _clip(row.get("text"), 600), "model": row.get("model"),
+            "lens": row.get("lens"), "survived": row.get("survived"),
+            "duplicate_of": row.get("duplicate_of"), "overlaps_seed": row.get("overlaps_seed")}
+
+
+def _lens_yield_by_day(candidates: list[dict]) -> list[dict]:
+    """Per day and lens: candidates offered and the ones a final idea cited (``survived``)."""
+    days: dict[tuple[str, str], list[int]] = {}
+    for c in candidates:
+        if c.get("survived") is None or not c.get("lens"):
+            continue  # not finalised yet
+        d = days.setdefault((_day(c["created_at"]) or "unknown", str(c["lens"])), [0, 0])
+        d[0] += 1
+        d[1] += 1 if c["survived"] else 0
+    return [{"day": day, "lens": lens, "offered": o, "survived": s}
+            for (day, lens), (o, s) in sorted(days.items())]
+
+
+@router.get("/creativity")
+async def get_creativity_view(limit: int = Query(default=10, ge=1, le=50)) -> dict:
+    """Creative runs newest first as idea trees (finals with the seeds and candidates that
+    fed them; a candidate no final cited is dead), the lens yield per model and lens, the
+    yield per day, and the novelty of every finalised run."""
+    db = _db()
+    try:
+        runs = await db.query(
+            "SELECT id, question, created_at, finalized_at, final_count, novelty FROM creative_run "
+            "ORDER BY created_at DESC LIMIT $limit", {"limit": limit})
+        ideas = await db.query(
+            "SELECT id, run, role, text, model, lens, parent_ids, duplicate_of, overlaps_seed, survived, "
+            "created_at FROM creative_idea WHERE run IN $runs ORDER BY created_at, id",
+            {"runs": [_sid(r["id"]) for r in runs]}) if runs else []
+        yields = await db.query("SELECT model, lens, offered, survived, updated_at FROM lens_yield "
+                                "ORDER BY model, lens")
+        cands = await db.query(
+            "SELECT lens, survived, created_at FROM creative_idea WHERE role = 'candidate' "
+            "ORDER BY created_at DESC LIMIT $cap", {"cap": 2000})
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("inspector creativity query failed: %s", exc)
+        raise HTTPException(status_code=503, detail="creativity records are unavailable")
+    by_run: dict[str, list[dict]] = {}
+    for i in ideas:
+        by_run.setdefault(i["run"], []).append(i)
+    out = []
+    for r in runs:
+        rid = _sid(r["id"])
+        rows = by_run.get(rid, [])
+        by_id = {_sid(i["id"]): i for i in rows}
+
+        def source(sid: str) -> dict:
+            i = by_id.get(sid, {})
+            return {"id": sid, "role": i.get("role"), "model": i.get("model"), "lens": i.get("lens")}
+
+        finals = [{**_creative_idea(i), "sources": [source(s) for s in (i.get("parent_ids") or [])]}
+                  for i in rows if i["role"] == "final"]
+        out.append({
+            "id": rid, "question": _clip(r.get("question"), 400), "created_at": _iso(r.get("created_at")),
+            "finalized_at": _iso(r.get("finalized_at")), "final_count": r.get("final_count"),
+            "novelty": r.get("novelty"), "finals": finals,
+            "seeds": [_creative_idea(i) for i in rows if i["role"] == "seed"],
+            "candidates": [_creative_idea(i) for i in rows if i["role"] == "candidate"],
+        })
+    return {
+        "runs": out,
+        "novelty": [{"run": r["id"], "at": r["finalized_at"], "novelty": r["novelty"]}
+                    for r in reversed(out) if r["novelty"] is not None],
+        "lens_yield": [{**_plain(y), "rate": round(y["survived"] / y["offered"], 4) if y["offered"] else None}
+                       for y in yields],
+        "yield_by_day": _lens_yield_by_day(cands),
+    }
+
+
+def _striatum_turn(row: dict) -> dict | None:
+    st = row.get("striatum") or {}
+    pres = st.get("presence") if isinstance(st, dict) else None
+    if not isinstance(pres, dict) or pres.get("error"):
+        return None
+    levels = {}
+    for side in ("selector", "striatum"):
+        lv = pres.get(side)
+        if isinstance(lv, dict):
+            levels[side] = {"full": list(lv.get("full") or []), "stub": list(lv.get("stub") or [])}
+    called = list(pres.get("called") or [])
+    scores = pres.get("scores") or {}
+    shown = levels.get("striatum") or levels.get("selector") or {"full": [], "stub": []}
+    names = list(dict.fromkeys([*scores, *shown["full"], *shown["stub"], *called]))
+    why = pres.get("why") or {}
+
+    def level(name: str) -> str:
+        return "full" if name in shown["full"] else "stub" if name in shown["stub"] else "absent"
+
+    channels = []
+    for n in names:
+        s = scores.get(n) or [None, None]
+        channels.append({"name": n, "p": s[0], "std": s[1], "level": level(n), "called": n in called,
+                         "top_features": list(why.get(n) or [])[:5]})
+    feats = st.get("features") if isinstance(st.get("features"), dict) else {}
+    return {
+        "turn_id": row.get("turn_id"), "started_at": _iso(row.get("started_at")), "mode": st.get("mode"),
+        "source": pres.get("source"), "fallback": pres.get("fallback"),
+        "levels_from": "striatum" if "striatum" in levels else "selector",
+        "channels": channels, "features": {"count": feats.get("count"), "top": list(feats.get("top") or [])},
+    }
+
+
+def _day_metrics(dm) -> dict:
+    sides = {k: {"turns": s.turns, "called": s.called, "hit_rate": s.hit_rate, "miss_rate": s.miss_rate,
+                 "waste_per_turn": s.waste_per_turn, "tokens_per_turn": s.tokens_per_turn}
+             for k, s in dm.sides.items()}
+    return {"day": dm.day, "turns": dm.turns, "striatum_offered": dm.striatum_offered,
+            "fallbacks": dict(dm.fallbacks), "sides": sides}
+
+
+@router.get("/striatum")
+async def get_striatum_view(limit: int = Query(default=20, ge=1, le=100),
+                            days: int | None = Query(default=None, ge=1, le=365)) -> dict:
+    """Recent turns with a Striatum presence record (channel activation, levels, top
+    features per channel) and the daily hit, miss and waste metrics (P2-25). Hashed word
+    features stay hashed unless AURA_STRIATUM_TRACE_WORDS is on (the names are stored masked)."""
+    from aura.engines.striatum.metrics import aggregate
+
+    since = get_clock().now() - timedelta(days=days or settings.striatum_metrics_days)
+    db = _db()
+    try:
+        rows = await db.query(
+            "SELECT turn_id, started_at, striatum FROM turn_trace WHERE started_at >= $since "
+            "AND striatum != NONE ORDER BY started_at DESC LIMIT $cap", {"since": since, "cap": 5000})
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("inspector striatum query failed: %s", exc)
+        raise HTTPException(status_code=503, detail="Striatum records are unavailable")
+    turns = [t for t in (_striatum_turn(r) for r in rows[: max(limit * 3, limit)]) if t][:limit]
+    return {
+        "mode": settings.striatum_mode, "turns": turns,
+        "daily": [_day_metrics(d) for d in aggregate(rows)],
+        "words_shown": bool(settings.striatum_trace_words),
+    }
+
+
+@router.get("/confidence")
+async def get_confidence_view(days: int = Query(default=30, ge=1, le=365)) -> dict:
+    """The confidence the engines record (skill mastery, insight confidence) plus how often
+    Afterthought found the first answer needed a later message, from its autonomy_trace rows.
+    No calibration store exists, so nothing here says how well those numbers are calibrated."""
+    from aura.engines.learning.skill_stats import mastery
+
+    since = get_clock().now() - timedelta(days=days)
+    db = _db()
+    try:
+        docs = await db.query("SELECT id, name FROM skill_doc ORDER BY updated_at DESC LIMIT 100")
+        versions = await db.query(
+            "SELECT skill, attempts, successes FROM skill_version WHERE skill IN $ids",
+            {"ids": [d["id"] for d in docs]}) if docs else []
+        insights = await db.query(
+            "SELECT insight_id, domain, type, confidence, application_count FROM insight "
+            "WHERE deprecated != true ORDER BY confidence DESC LIMIT 20")
+        after = await db.query(
+            "SELECT action, at FROM autonomy_trace WHERE source = 'afterthought' AND at >= $since "
+            "ORDER BY at", {"since": since})
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("inspector confidence query failed: %s", exc)
+        raise HTTPException(status_code=503, detail="confidence records are unavailable")
+    skills = []
+    for d in docs:
+        mine = [v for v in versions if _sid(v["skill"]) == _sid(d["id"])]
+        a, s = sum(v["attempts"] or 0 for v in mine), sum(v["successes"] or 0 for v in mine)
+        mean, lower = mastery(a, s)
+        skills.append({"name": d["name"], "mean": round(mean, 4), "lower": round(lower, 4), "attempts": a})
+    conf = [float(i.get("confidence") or 0.0) for i in insights]
+    outcomes: dict[str, int] = {}
+    per_day: dict[str, dict[str, int]] = {}
+    for r in after:
+        action = str(r["action"])
+        kind = action.removeprefix("afterthought:").replace("posted:", "posted ")
+        outcomes[kind] = outcomes.get(kind, 0) + 1
+        d = per_day.setdefault(_day(r["at"]) or "unknown", {"runs": 0, "corrected": 0})
+        d["runs"] += 1
+        d["corrected"] += 1 if kind == "posted correction" else 0
+    runs = len(after)
+    corrected = outcomes.get("posted correction", 0)
+    return {
+        "skills": skills,
+        "insights": {"count": len(insights), "mean": round(sum(conf) / len(conf), 4) if conf else None,
+                     "top": [{"id": i["insight_id"], "domain": i.get("domain"), "type": i.get("type"),
+                              "confidence": i.get("confidence"), "applications": i.get("application_count")}
+                             for i in insights[:8]]},
+        "afterthought": {
+            "enabled": bool(settings.afterthought_enabled), "days": days, "runs": runs,
+            "outcomes": outcomes, "corrected": corrected,
+            "correction_rate": round(corrected / runs, 4) if runs else None,
+            "by_day": [{"day": k, **v} for k, v in sorted(per_day.items())],
+        },
+        "calibration_recorded": False,
+    }
+
+
+@router.get("/library")
+async def get_library_view(limit: int = Query(default=200, ge=1, le=500)) -> dict:
+    """Concept cards grouped by domain tag, sized by applied_count, with staleness (past
+    review_by) and the dates the card was learned and last applied. Card bodies are not returned."""
+    db = _db()
+    try:
+        rows = await db.query(
+            "SELECT id, title, domain_tags, confidence, applied_count, learned_at, review_by, last_applied_at "
+            "FROM concept_card ORDER BY applied_count DESC LIMIT $limit", {"limit": limit})
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("inspector library query failed: %s", exc)
+        raise HTTPException(status_code=503, detail="library cards are unavailable")
+    now = get_clock().now()
+    cards, domains = [], {}
+    for r in rows:
+        review_by = r.get("review_by")
+        stale = bool(review_by is not None and review_by <= now)
+        tags = list(r.get("domain_tags") or []) or ["untagged"]
+        card = {"id": _sid(r["id"]), "title": r["title"], "domains": tags, "confidence": r.get("confidence"),
+                "applied_count": int(r.get("applied_count") or 0), "learned_at": _iso(r.get("learned_at")),
+                "review_by": _iso(review_by), "last_applied_at": _iso(r.get("last_applied_at")),
+                "stale": stale, "days_overdue": max(0, (now - review_by).days) if stale else 0}
+        cards.append(card)
+        for t in tags:
+            domains.setdefault(t, []).append(card["id"])
+    return {"cards": cards, "count": len(cards),
+            "domains": [{"domain": d, "cards": ids} for d, ids in sorted(domains.items())]}

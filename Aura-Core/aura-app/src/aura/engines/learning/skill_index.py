@@ -352,6 +352,7 @@ async def presence_offers(
                 score=offer_score(cand.similarity, version),
                 body=body,
                 tags=tuple(stub.tags),
+                tools=tuple(version.tools),
             )
         )
     offers.sort(key=lambda o: (-o.score, o.name))
@@ -385,6 +386,7 @@ async def loadable(
             version=ver.version,
             body=ver.body,
             tags=tuple(doc.tags),
+            tools=tuple(ver.tools),
         ),
         None,
     )

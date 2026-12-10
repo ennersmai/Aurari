@@ -105,6 +105,8 @@ async def run(arguments: Dict[str, Any]) -> Dict[str, Any]:
         return _error(_REASONS.get(reason or "", "The skill could not be loaded right now."))
 
     if before == "full":
+        if presence is not None and name not in presence.skills_requested:
+            presence.skills_requested.append(name)  # FU-11: Striatum counts it as used
         turn_trace.note_skill_load(name, before, "already_full")
         return {
             "status": "OK",

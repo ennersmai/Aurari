@@ -289,3 +289,91 @@ async def test_flag_off_review_brief_unchanged(cn, monkeypatch):
 
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="git is not available")
+
+
+# -- FU-12: one follow-up for missing checklist answers -----------------------------------------
+
+
+def _partial() -> str:
+    return "\n".join([f"CHECK {i}: OK: fine" for i in IDS[:4]] + ["VERDICT: PASS"])
+
+
+def _hook_followup(client, reply: str):
+    """Review session answers the first prompt with _partial() and any later prompt with reply."""
+    orig = client.send
+    state = {"n": 0}
+
+    async def send(sid, prompt):
+        if "REVIEW REQUEST" in prompt or prompt.startswith("Your review did not answer"):
+            state["n"] += 1
+            client.review_text = _partial() if state["n"] == 1 else reply
+        await orig(sid, prompt)
+        if prompt.startswith("Your review did not answer"):
+            client.texts[sid] = reply
+
+    client.send = send
+    return state
+
+
+def followups(client) -> list[tuple[str, str]]:
+    return [(sid, p) for sid, _, p in client.prompts if p.startswith("Your review did not answer")]
+
+
+async def test_missing_item_answered_on_followup_passes(cn):
+    sched, store, client, decisions, ws = cn
+    client.build_files = {"db_query.py": RISKY}
+    _hook_followup(client, "\n".join(f"CHECK {i}: OK: now checked" for i in IDS[4:]))
+    gid = await start(sched, store, [code_node()])
+    await wait_until(lambda: decisions.merge_decision() is not None)
+    [(sid, prompt)] = followups(client)
+    assert sid == [s for s, _, p in client.prompts if "REVIEW REQUEST" in p][0]
+    assert all(f"- {i}" in prompt for i in IDS[4:]) and not any(f"- {i}" in prompt for i in IDS[:4])
+    assert "7/7 checklist items answered" in node(store, gid).report
+    decisions.answer(False)
+    await finish(sched, gid)
+
+
+async def test_still_missing_after_followup_fails_with_same_reason(cn):
+    sched, store, client, decisions, ws = cn
+    client.build_files = {"db_query.py": RISKY}
+    _hook_followup(client, f"CHECK {IDS[4]}: OK: done")
+    gid = await start(sched, store, [code_node()])
+    await finish(sched, gid)
+    n = node(store, gid)
+    assert n.status == "failed"
+    assert "review incomplete: checklist items not answered: " + ", ".join(IDS[5:]) in n.report
+    assert len(followups(client)) == 1
+    assert decisions.merge_decision() is None
+
+
+async def test_no_followup_when_nothing_missing(cn):
+    sched, store, client, decisions, ws = cn
+    client.build_files = {"db_query.py": RISKY}
+    client.review_text = full_answers()
+    gid = await start(sched, store, [code_node()])
+    await wait_until(lambda: decisions.merge_decision() is not None)
+    assert followups(client) == []
+    decisions.answer(False)
+    await finish(sched, gid)
+
+
+async def test_followups_zero_and_flag_off_keep_old_behaviour(cn, monkeypatch):
+    sched, store, client, decisions, ws = cn
+    monkeypatch.setattr(settings, "review_checklist_followups", 0)
+    client.build_files = {"db_query.py": RISKY}
+    client.review_text = _partial()
+    gid = await start(sched, store, [code_node()])
+    await finish(sched, gid)
+    assert followups(client) == [] and node(store, gid).status == "failed"
+
+
+async def test_flag_off_no_followup(cn, monkeypatch):
+    sched, store, client, decisions, ws = cn
+    monkeypatch.setattr(settings, "review_triggers_enabled", False)
+    client.build_files = {"db_query.py": RISKY}
+    client.review_text = _partial()
+    gid = await start(sched, store, [code_node()])
+    await wait_until(lambda: decisions.merge_decision() is not None)
+    assert followups(client) == []
+    decisions.answer(False)
+    await finish(sched, gid)

@@ -281,6 +281,17 @@ def parse_checklist(text: str, item_ids: list[str]) -> ChecklistResult:
     return ChecklistResult(answers=ordered, missing=[i for i in item_ids if i not in answers])
 
 
+def followup_prompt(missing: list[str]) -> str:
+    """The follow-up sent in the review session when a PASS left checklist items unanswered."""
+    return "\n".join([
+        "Your review did not answer these standing checklist items:",
+        *[f"- {i}" for i in missing],
+        "Answer only these, one per line, exactly:",
+        "  CHECK <id>: OK | ISSUE | N/A: <one line: what you checked or what is wrong and where>",
+        "Do not edit files. Do not repeat the verdict.",
+    ])
+
+
 def summary(triggered: list[Triggered], result: ChecklistResult) -> str:
     """One line for the node report and the merge decision."""
     names = ", ".join(t.skill for t in triggered)

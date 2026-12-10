@@ -90,6 +90,9 @@ class SkillOffer:
     score: float = 0.0
     body: str = ""
     tags: tuple[str, ...] = ()
+    # FU-11: the tools the offered version needs (a full skill counts as used when one of
+    # them succeeds this turn). Empty for cards.
+    tools: tuple[str, ...] = ()
 
     @property
     def can_full(self) -> bool:
@@ -111,6 +114,8 @@ class ToolPresence:
     skills_full: list | None = None  # SkillOffers whose instructions are in context
     skill_stubs: list | None = None  # SkillOffers offered as one line
     skills_loaded: list[str] = field(default_factory=list)  # load_skill this turn, in order
+    # FU-11: load_skill calls on a skill that was already full (Striatum counts it as used).
+    skills_requested: list[str] = field(default_factory=list)
 
     @property
     def skills_on(self) -> bool:

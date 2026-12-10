@@ -33,13 +33,20 @@ Modes:
   least ``striatum_on_min_updates`` updates); the coordinator then ranks with
   :func:`decide` on the reply path instead of select_tools. Any error falls back
   to select_tools.
+
+Skills and library cards (FU-11, skill presence on): :func:`score_skills` scores the
+turn's skill and card offers as channels (``skill:<name>``, ``card:<title>``) with the
+same model, so in on mode ``build_presence`` merges skills and tools by Striatum's p
+on both sides instead of the skill's cosine score against
+``skill_presence_unscored_tool_score``. Shadow mode does the same after the reply.
+Whether a skill may be full (the sampled body) and every permission stay as they are.
 """
 
 from __future__ import annotations
 
 import logging
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Any, Callable, Iterable, Mapping
 
@@ -118,6 +125,48 @@ def decide(
     return out
 
 
+def score_skills(
+    model: Any,
+    x: FeatureVector | Mapping[int, float],
+    offers: Iterable[Any],
+    decision: Decision,
+    *,
+    now: datetime | None = None,
+    sample: bool | None = None,
+) -> tuple[list[Any], dict[str, float]]:
+    """FU-11: score the turn's skill and card offers in the same pool as the tools.
+
+    Each offer's channel (``skill:<name>`` / ``card:<title>``, see ``learn``) is
+    created with innate wiring when new, scored with the same model and sample
+    setting as the tools, and recorded in ``decision.scores`` under its channel
+    name. Returns ``(offers, tool_scores)``: copies of the offers with Striatum's p
+    as their score, best first, and the tools' p, both on one scale for
+    ``build_presence``'s merge (instead of select_tools' cosine scale and the
+    unscored constant). Pure code, no query.
+    """
+    from aura.engines.striatum.learn import offer_descriptor, skill_channel
+
+    now = now or get_clock().now()
+    sample = settings.striatum_sample if sample is None else sample
+    offers = [o for o in offers if isinstance(getattr(o, "name", None), str)]
+    channels = [skill_channel(o.name) for o in offers]
+    for o, ch in zip(offers, channels):
+        if not model.has_channel(ch):
+            model.ensure_channel(ch, offer_descriptor(o), now)
+    batch = model.score(x, channels, sample=sample, now=now)
+    out: list[Any] = []
+    for o, ch in zip(offers, channels):
+        if ch not in batch:
+            out.append(o)
+            continue
+        sc = batch[ch]
+        decision.scores[ch] = (sc.p, sc.z_std)
+        out.append(replace(o, score=float(sc.p)))
+    out.sort(key=lambda o: (-o.score, o.name))
+    tool_scores = {name: p for name, (p, _) in decision.scores.items() if name in decision.levels}
+    return out, tool_scores
+
+
 def ranked_records(decision: Decision, pool: Iterable[Any]) -> list[Any]:
     """The decision's ranked names as pool records (names outside the pool dropped)."""
     by_name = {r.name: r for r in pool}
@@ -125,10 +174,15 @@ def ranked_records(decision: Decision, pool: Iterable[Any]) -> list[Any]:
 
 
 def presence_for(
-    decision: Decision, pool: list[Any], profile: Any, ctx: PreconditionContext
+    decision: Decision, pool: list[Any], profile: Any, ctx: PreconditionContext,
+    *, skills: list[Any] | None = None, tool_scores: dict[str, float] | None = None,
 ) -> tuple[ToolPresence, int]:
-    """Striatum's presence through the same ``build_presence`` as select_tools."""
-    return build_presence(ranked_records(decision, pool), pool, profile, ctx, stub_only=decision.stub_only)
+    """Striatum's presence through the same ``build_presence`` as select_tools.
+    ``skills`` and ``tool_scores``: from :func:`score_skills` (FU-11; None: no skills)."""
+    return build_presence(
+        ranked_records(decision, pool), pool, profile, ctx, stub_only=decision.stub_only,
+        skills=skills, tool_scores=tool_scores,
+    )
 
 
 def levels_of(presence: ToolPresence | None, offered: Iterable[Any] = ()) -> dict[str, list[str]]:

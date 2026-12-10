@@ -120,6 +120,8 @@ class _StriatumRank:
     situation: Any = None         # TurnContext the decision featurized
     pool: list | None = None
     fallback: str | None = None
+    model: Any = None             # FU-11: the model and situation vector the decision used,
+    x: Any = None                 # so the turn's skills and cards are scored the same way
 
 
 @dataclass
@@ -822,7 +824,8 @@ Constraints:
                 user_id=user_id,
             )
             pool = self._presence_pool(requester_role, pool_args)
-            decision = striatum_decide.decide(model, featurize(situation), pool)
+            x = featurize(situation)
+            decision = striatum_decide.decide(model, x, pool)
         except Exception as e:  # noqa: BLE001 - select_tools takes over
             self.logger.warning(f"Striatum ranking failed, using select_tools: {e}")
             return _StriatumRank(fallback="error")
@@ -838,7 +841,23 @@ Constraints:
             ranked=striatum_decide.ranked_records(decision, pool),
             situation=situation,
             pool=pool,
+            model=model,
+            x=x,
         )
+
+    def _striatum_skills(
+        self, striatum_on: "_StriatumRank", skills: list | None
+    ) -> tuple[list | None, dict | None]:
+        """FU-11 on mode: Striatum scores the turn's skills and cards with the tools, so
+        both are merged on its p. ``(None, None)`` on failure: the caller keeps the
+        offers' own scores (today's merge)."""
+        from aura.engines.striatum import decide as striatum_decide
+
+        try:
+            return striatum_decide.score_skills(striatum_on.model, striatum_on.x, skills, striatum_on.decision)
+        except Exception as e:  # noqa: BLE001 - the offers keep their own scores
+            self.logger.warning(f"Striatum skill scoring failed (non-critical): {e}")
+            return None, None
 
     def _apply_tool_presence(
         self, ctx: "TurnContext", user_input: str, requester_role: str, profile: Any, tier_args: dict,
@@ -2511,6 +2530,7 @@ Constraints:
         # P2-20: skills share the tools' pool; select_tools' scores place them.
         skills_shared = skill_presence_on() and requester_role == "owner"
         tool_scores: dict | None = {} if skills_shared else None
+        skill_offers: list | None = None  # FU-11: the offers handed to presence (Striatum labels)
         try:
             tier_args = (
                 {"top_k": profile.tools_offered_max, "exclude": gated_tools_denied(profile)}
@@ -2548,13 +2568,19 @@ Constraints:
                 else:
                     ctx.prompt_notes.append(TASK_UNAVAILABLE_NOTE)
             if settings.tool_presence_enabled:
+                skill_offers = (
+                    await self._skill_offers(ctx, user_input, requester_role) if skills_shared else None
+                )
+                presence_skills = skill_offers
+                if skill_offers and striatum_on.decision is not None:
+                    # FU-11: on mode ranks skills and cards by Striatum's p, like the tools.
+                    scored, scored_tools = self._striatum_skills(striatum_on, skill_offers)
+                    if scored is not None:
+                        presence_skills, tool_scores = scored, scored_tools
                 skipped = self._apply_tool_presence(
                     ctx, user_input, requester_role, profile, pool_args,
                     stub_only=striatum_on.decision.stub_only if striatum_on.decision is not None else (),
-                    skills=(
-                        await self._skill_offers(ctx, user_input, requester_role)
-                        if skills_shared else None
-                    ),
+                    skills=presence_skills,
                     tool_scores=tool_scores,
                 )
                 if skipped:
@@ -2621,6 +2647,7 @@ Constraints:
                     source="striatum" if striatum_on.decision is not None else "select_tools",
                     fallback=striatum_on.fallback,
                     decision=striatum_on.decision,
+                    skill_offers=skill_offers,
                 )
             except Exception as e:
                 self.logger.warning(f"Striatum turn setup failed (non-critical): {e}")

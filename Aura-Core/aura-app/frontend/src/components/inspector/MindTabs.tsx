@@ -1,14 +1,19 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { GlassCard } from '../ui';
 import {
-  fetchDecisions, fetchEmotion, fetchGoals, fetchLearning, fetchTaskGraphs,
-  type DecisionsView as DecisionsData, type EmotionView as EmotionData, type GoalRow,
+  fetchConfidence, fetchCreativity, fetchDecisions, fetchEmotion, fetchLibrary, fetchStriatum, fetchGoals, fetchLearning, fetchTaskGraphs,
+  type ConfidenceView as ConfidenceData, type CreativityView as CreativityData, type LibraryView as LibraryData,
+  type StriatumView as StriatumData, type DecisionsView as DecisionsData, type EmotionView as EmotionData, type GoalRow,
   type LearningView as LearningData, type TaskGraphRow,
 } from '../../services/inspectorService';
 import { EmotionView } from './EmotionView';
 import { GoalsView } from './GoalsView';
 import { DecisionsView } from './DecisionsView';
 import { LearningView } from './LearningView';
+import { CreativityView } from './CreativityView';
+import { StriatumView } from './StriatumView';
+import { ConfidenceView } from './ConfidenceView';
+import { LibraryView } from './LibraryView';
 import { isLive } from './mindModel';
 
 const POLL_MS = 4000;
@@ -64,4 +69,24 @@ export function DecisionsTab() {
 export function LearningTab() {
   const { data, error } = useLoad<LearningData>(fetchLearning);
   return <Shell error={error} loaded={!!data}>{data && <LearningView data={data} />}</Shell>;
+}
+
+export function CreativityTab() {
+  const { data, error } = useLoad<CreativityData>(fetchCreativity);
+  return <Shell error={error} loaded={!!data}>{data && <CreativityView data={data} />}</Shell>;
+}
+
+export function StriatumTab() {
+  const { data, error } = useLoad<StriatumData>(fetchStriatum);
+  return <Shell error={error} loaded={!!data}>{data && <StriatumView data={data} />}</Shell>;
+}
+
+export function ConfidenceTab() {
+  const { data, error } = useLoad<ConfidenceData>(fetchConfidence);
+  return <Shell error={error} loaded={!!data}>{data && <ConfidenceView data={data} />}</Shell>;
+}
+
+export function LibraryTab() {
+  const { data, error } = useLoad<LibraryData>(fetchLibrary);
+  return <Shell error={error} loaded={!!data}>{data && <LibraryView data={data} />}</Shell>;
 }

@@ -180,6 +180,16 @@ class DreamingEngine(BaseEngine):
         if settings.library_enabled:
             await self._library_review()
 
+        # P2-36: refresh the repo maps of workspaces mapped before (each through may_initiate).
+        if settings.repo_map_enabled and settings.library_enabled:
+            try:
+                from aura.engines.library.repo_map import refresh_mapped
+                from aura.engines.library.store import CardStore
+
+                await refresh_mapped(store=CardStore(self.db))
+            except Exception as e:
+                self.logger.error(f"Repo map refresh failed: {e}", exc_info=True)
+
         # Phase 1: Tiered Pruning
         try:
             report.pruned = await self._tiered_pruning()

@@ -365,3 +365,61 @@ export const fetchGoals = (): Promise<{ goals: GoalRow[]; count: number }> => ge
 export const fetchTaskGraphs = (): Promise<{ graphs: TaskGraphRow[]; count: number }> => getJson('/inspector/task-graphs');
 export const fetchDecisions = (): Promise<DecisionsView> => getJson('/inspector/decisions');
 export const fetchLearning = (): Promise<LearningView> => getJson('/inspector/learning');
+
+// P2-39: creativity, Striatum, confidence, library.
+export interface CreativeIdea {
+  id: string; text: string; model: string | null; lens: string | null; survived: boolean | null;
+  duplicate_of: string | null; overlaps_seed: boolean | null;
+}
+export interface CreativeFinal extends CreativeIdea {
+  sources: Array<{ id: string; role: string | null; model: string | null; lens: string | null }>;
+}
+export interface CreativeRun {
+  id: string; question: string; created_at: string; finalized_at: string | null; final_count: number | null;
+  novelty: number | null; finals: CreativeFinal[]; seeds: CreativeIdea[]; candidates: CreativeIdea[];
+}
+export interface CreativityView {
+  runs: CreativeRun[];
+  novelty: Array<{ run: string; at: string | null; novelty: number }>;
+  lens_yield: Array<{ model: string; lens: string; offered: number; survived: number; rate: number | null }>;
+  yield_by_day: Array<{ day: string; lens: string; offered: number; survived: number }>;
+}
+
+export interface StriatumChannel {
+  name: string; p: number | null; std: number | null; level: 'full' | 'stub' | 'absent'; called: boolean;
+  top_features: Array<{ name: string; contribution: number }>;
+}
+export interface StriatumTurn {
+  turn_id: string; started_at: string; mode: string | null; source: string | null; fallback: string | null;
+  levels_from: 'striatum' | 'selector'; channels: StriatumChannel[];
+  features: { count: number | null; top: Array<{ name: string; score: number }> };
+}
+export interface StriatumSide {
+  turns: number; called: number; hit_rate: number | null; miss_rate: number | null;
+  waste_per_turn: number | null; tokens_per_turn: number | null;
+}
+export interface StriatumDay {
+  day: string; turns: number; striatum_offered: number; fallbacks: Record<string, number>;
+  sides: { selector: StriatumSide; striatum: StriatumSide };
+}
+export interface StriatumView { mode: string; turns: StriatumTurn[]; daily: StriatumDay[]; words_shown: boolean }
+
+export interface ConfidenceView {
+  skills: Array<{ name: string; mean: number; lower: number; attempts: number }>;
+  insights: { count: number; mean: number | null; top: Array<{ id: string; domain: string | null; type: string | null;
+    confidence: number; applications: number | null }> };
+  afterthought: { enabled: boolean; days: number; runs: number; outcomes: Record<string, number>; corrected: number;
+    correction_rate: number | null; by_day: Array<{ day: string; runs: number; corrected: number }> };
+  calibration_recorded: boolean;
+}
+
+export interface LibraryCard {
+  id: string; title: string; domains: string[]; confidence: number | null; applied_count: number;
+  learned_at: string | null; review_by: string | null; last_applied_at: string | null; stale: boolean; days_overdue: number;
+}
+export interface LibraryView { cards: LibraryCard[]; count: number; domains: Array<{ domain: string; cards: string[] }> }
+
+export const fetchCreativity = (): Promise<CreativityView> => getJson('/inspector/creativity');
+export const fetchStriatum = (): Promise<StriatumView> => getJson('/inspector/striatum');
+export const fetchConfidence = (): Promise<ConfidenceView> => getJson('/inspector/confidence');
+export const fetchLibrary = (): Promise<LibraryView> => getJson('/inspector/library');

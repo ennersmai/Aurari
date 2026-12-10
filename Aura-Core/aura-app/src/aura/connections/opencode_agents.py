@@ -29,6 +29,8 @@ def write_config(config_dir: Path) -> Path:
     - "permissions": global rules (FU-10): the desktop `browser` and the Playwright MCP
       tools (`playwright_*`) are denied for every agent; aura-build's own rules re-open
       Playwright as "ask" (agent rules come after global rules; the last match wins).
+      FU-13: `subagent` is denied globally too, so OpenCode's built-in agents cannot start
+      child sessions either.
     - "automations": false (FU-10): v2.4 added agent-scheduled automations that would run
       outside Aura's delegation control.
     - "mcp": only when settings.opencode_browser_enabled, the Playwright MCP server.
@@ -123,11 +125,22 @@ def browser_mcp_server() -> dict[str, Any]:
 
 
 def global_permissions() -> list[dict[str, str]]:
-    """Global rules: no browser for any agent unless its own rules say otherwise."""
+    """Global rules: no browser for any agent unless its own rules say otherwise, and (FU-13)
+    no `subagent` for any agent, including OpenCode's built-in agents on Aura's server, which
+    have no Aura rules of their own."""
     return [
         {"action": DESKTOP_BROWSER_ACTION, "resource": "*", "effect": "deny"},
         {"action": BROWSER_MCP_ACTION, "resource": "*", "effect": "deny"},
+        dict(SUBAGENT_DENY_RULE),
     ]
+
+
+# FU-13. OpenCode v2 has a `subagent` permission action (opencode.ai/docs/permissions): an
+# agent with it may start child sessions itself. Aura creates every child session herself (D4,
+# docs/opencode/subagents.md), so every Aura agent denies it. No later rule in an agent's list
+# matches `subagent` (the browser rules name other actions), so this deny is the last match.
+SUBAGENT_ACTION = "subagent"
+SUBAGENT_DENY_RULE: dict[str, str] = {"action": SUBAGENT_ACTION, "resource": "*", "effect": "deny"}
 
 
 def _browser_rules(agent_id: str) -> list[dict[str, str]]:
@@ -259,6 +272,7 @@ def agent_definitions() -> dict[str, dict[str, Any]]:
         },
     }
     for agent_id, agent in definitions.items():
+        agent["permissions"].append(dict(SUBAGENT_DENY_RULE))
         agent["permissions"].extend(_browser_rules(agent_id))
     if settings.review_triggers_enabled:
         definitions["aura-review"]["system"] += " " + REVIEW_CHECKLIST_SYSTEM

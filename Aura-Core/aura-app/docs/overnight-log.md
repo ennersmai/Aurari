@@ -3121,3 +3121,11 @@ TaskQueueService could not write to a database built from the real schema script
 - P2-15b inspector turn view: Sonnet. Passed review.
 - P2-14 B Dashboard: Sonnet. Passed review.
 - P2-16 memory constellation + fact pin/correct/forget routes under /inspector: Sonnet. Passed review; supervisor kept the fact routes (legacy memory routes only cover the old table).
+- FU-10 OpenCode v2.5.1 + Playwright MCP for aura-build (ask): Opus. Passed review; code was committed by Mai in c1c08af; FU-13 carded for two permission tightenings.
+- P2-39 inspector creativity/Striatum/confidence/library: Sonnet. Interrupted by the 5-hour limit, resumed, passed review.
+- P2-36 repo map (library cards per module, consult boundary reused, read-only git, self-started refresh at level 3): Opus. Interrupted, resumed, passed review.
+- P2-37 transfer test (fake model; proves surfacing, not application): Sonnet. Passed review; keyword-only card ranking carded as FU-14.
+- FU-11 skills and cards as Striatum channels: Opus. Passed review.
+- FU-12 one follow-up for missing review checklist answers: Sonnet. Passed review.
+- FU-13 subagent deny for every agent (and global), permission replies "once": Opus. Passed review.
+- Full suite: 2189 passed, 5 skipped; vitest 213 passed; frontend build ok.

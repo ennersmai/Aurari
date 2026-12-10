@@ -71,3 +71,78 @@ in v2.3.2 in Aura's own generated config, headless, for one agent only (the code
 trial on the real binary. The built-in browser is a desktop-app feature and does not obviously help
 a headless `opencode serve`. Revisit after v2.4.x has run a few weeks and a v2.4 OpenAPI file has been
 diffed against the saved v2.3.2 one (a separate card, not this one).
+
+## FU-10 (2026-12-10): pin moved to v2.5.1, browser enabled through Playwright MCP
+
+Mai decided to upgrade instead of waiting. Done in code; nothing installed or run (the OpenCode
+binary is not on PATH for Aura and `AURA_OPENCODE_COMMAND` is empty), so the live steps are in
+FOR_MAI.md, Check list.
+
+**Version.** v2.5.1 (released 2026-12-09) is the latest stable `v2.*` release on
+github.com/anomalyco/opencode (sst/opencode redirects there). The `cli-rs-v0.1.0-preview.*` tags are
+prereleases of a different CLI and were ignored. Same major, so the major check did not need a
+deliberate change; the check now also refuses versions older than the pin, because Aura's generated
+config uses keys added after v2.3.2.
+
+**Spec.** `docs/opencode/openapi-v2.5.1.json` is `packages/protocol/openapi.json` from the v2.5.1 tag
+(the project publishes it). It is the same API as a running server's document: the repo file at tag
+v2.3.2 has exactly the same paths as the saved, server-fetched `openapi-v2.3.2.json`; only generated
+schema names differ (hash suffixes). Diff v2.3.2 -> v2.5.1 (repo files): 1 path removed
+(`/api/experimental/blob/{id}`), 30 experimental paths added (including
+`/api/experimental/browser/tunnel`, the desktop browser attachment), no endpoint Aura uses changed
+its request. Additive response changes only: prompt gains a 502 `SkillLoadError`, assistant tool parts
+gain `data`, `Agent.Info` gains `instructions`, a new event `session.tool.durable` (Aura maps it to kind
+"tool"; it has no `error`, so it never counts as a failure). `POST /api/session` now documents that
+`location` is ignored when `parentID` is set, and a child's report reaches the parent as a
+`<background-result kind="subagent">` message (was `<subagent>`; Aura does not parse either).
+
+**Built-in browser: desktop only.** `packages/plugin-browser/README.md` (v2.5.1): the `browser` Code
+Mode tools and skill are "hidden until a desktop browser attaches to the session"; Chromium runs on
+the desktop. Aura's headless `opencode serve` has no desktop attached, so it cannot use it. Aura's
+config denies `browser` globally and per agent, so a desktop that ever attached to Aura's server could
+not hand every agent Mai's signed-in tabs (an attached session lists it to every agent, with no
+per-call prompt).
+
+**What Aura's generated config now has** (`src/aura/connections/opencode_agents.py`, written to
+`<Aura>/opencode-config/opencode/opencode.jsonc`, never `~/.config/opencode/`):
+- `mcp.servers.playwright`: `{"type": "local", "command": ["npx","-y","@playwright/mcp@0.0.86","--headless","--isolated"], "codemode": false, "protocol": "legacy"}`.
+  Version pinned (not `@latest`); `--isolated` keeps the profile in memory (no saved sign-ins);
+  `codemode: false` makes every tool call its own permission request; `protocol: "legacy"` keeps the
+  v2.3.2 handshake (v2.4 changed the default to `auto`). Settings: `AURA_OPENCODE_BROWSER_ENABLED`
+  (default true; false drops the entry) and `AURA_OPENCODE_BROWSER_COMMAND` (JSON list; add
+  `"--browser","msedge"` if Chrome is not installed, Playwright's default channel is Chrome).
+- Global `permissions`: deny `browser`, deny `playwright_*` (MCP actions are `<server>_<tool>`).
+  Agent rules come after global ones and the last match wins: aura-build ends with
+  `playwright_* ask`; aura-explore, aura-review and aura-lead end with `playwright_* deny`. All
+  other agent rules are unchanged.
+- An `ask` goes to Aura's policy like any other request; `policy.risk_for_action` maps `playwright_*`
+  to `send` (the webfetch class): owner = ask (a decision for Mai), trusted/guest = deny, unless the
+  policy table is changed.
+- `automations: false`: v2.4 lets agents schedule prompts and shell commands that would run outside
+  Aura's delegation control.
+
+**Breaking changes v2.3.2 -> v2.5.1 and how each was handled**
+| Change | Handling |
+|---|---|
+| MCP servers without `protocol` probe the newest protocol first (2.4.0) | `protocol: "legacy"` on the Playwright entry |
+| SDK plugins load in the background; lists can be empty right after start (2.4.0) | Aura already polls each agent until it answers; Aura reads no model/provider lists |
+| `experimental_image_generate` -> `generate_image`, saved always-allow approvals lost (2.4.0) | Aura has no rule or saved approval for it |
+| Code Mode paths `session_rename`/`session_move` renamed (2.4.0) | Not used |
+| Assistant parts stored as rows (2.4.0) | Message API shape unchanged in the spec |
+| Automations added (2.4.0) | Off in Aura's config |
+| Shell result `outputPath` -> `fullOutputPath` (2.4.3) | Not read by Aura |
+| Sending to an archived session unarchives it (2.4.2), reverted in 2.4.4 | No effect |
+| `plugin.use` policy stricter (2.5.0) | Aura configures no plugins |
+| `mcp_resilience` flag removed, MCP tools survive reconnects (2.4.5) | No flag used |
+
+**Spec mismatches found in the client (present in v2.3.2 too; never seen because delegation never
+ran live), fixed:** `pending_permissions` read a nested `data` inside each item (items are
+`Permission.Request`); `result()` read `path`/`hunks` (FileDiff.Info is `file`, `additions`,
+`deletions`), so changed files and line counts were always empty; `result().summary` and
+`last_text()` treated assistant `content` as a string (it is a list of parts), so every summary was
+empty, which made review verdicts and the code-node `FINAL REPORT` marker impossible to find; the
+event stream sent an undocumented `follow=true` (dropped). The generated `provider` block put the
+sluice body directly under `provider`, so OpenCode's V1 migration read `npm`, `name`, ... as provider
+ids and `sluice/coder` did not exist; it is now `provider.sluice` (source: `normalize.ts`,
+`migrateProviders`, v2.5.1). Aura's child env now drops `OPENCODE_CONFIG`, `OPENCODE_CONFIG_DIR` and
+`OPENCODE_CONFIG_CONTENT`, which would make OpenCode read another config than Aura's.
