@@ -7,6 +7,7 @@ a slow fallback check that only catches stuck items. Venue is always ``app``.
 
 import asyncio
 import logging
+import uuid
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 from typing import Any
@@ -21,6 +22,9 @@ from aura.config import settings
 from aura.db.query_utils import extract_rows
 
 logger = logging.getLogger(__name__)
+
+# BH-03: a claim older than this belongs to a pass that died; another pass may take it.
+CLAIM_STALE_SECONDS = 300
 
 
 def interruptibility(now: datetime) -> float:
@@ -106,6 +110,7 @@ class AgendaDeliverer:
         self._wake: asyncio.Task | None = None
         self._next_wake: float | None = None  # seconds; set by deliver_due when items wait
         self._running = False
+        self._lock = asyncio.Lock()  # BH-03: one pass at a time per deliverer
 
     async def start(self) -> None:
         if self._running:
@@ -195,7 +200,37 @@ class AgendaDeliverer:
                 logger.warning("agenda fallback failed: %s", e)
 
     async def deliver_due(self) -> list[AgendaItem]:
-        """Deliver pending items whose due_at has passed. Returns those delivered."""
+        """Deliver pending items whose due_at has passed. Returns those delivered.
+
+        BH-03: passes are serialised by a lock, and each item is claimed before
+        the gate spends budget, so one delivered item costs one unit even when
+        passes overlap (in this deliverer or another one on the same database).
+        """
+        async with self._lock:
+            return await self._deliver_due()
+
+    async def _claim(self, item_id: str, token: str, now: datetime) -> bool:
+        """Claim a pending item for this pass (one conditional UPDATE)."""
+        rows = extract_rows(
+            await self.service.db.query(
+                "UPDATE $rid SET delivery_claim = $claim, delivery_claimed_at = $now "
+                "WHERE state = 'pending' AND (delivery_claim = NONE "
+                "OR delivery_claimed_at = NONE OR delivery_claimed_at < $stale) RETURN AFTER",
+                {"rid": _rid(item_id), "claim": token, "now": now,
+                 "stale": now - timedelta(seconds=CLAIM_STALE_SECONDS)},
+            )
+        )
+        return bool(rows)
+
+    async def _release(self, item_id: str, token: str) -> None:
+        """Give the claim back; the item stays pending for a later pass."""
+        await self.service.db.query(
+            "UPDATE $rid SET delivery_claim = NONE, delivery_claimed_at = NONE "
+            "WHERE delivery_claim = $claim",
+            {"rid": _rid(item_id), "claim": token},
+        )
+
+    async def _deliver_due(self) -> list[AgendaItem]:
         db = self.service.db
         now = get_clock().now()
         if await self.service.expire_due(now):
@@ -251,25 +286,35 @@ class AgendaDeliverer:
                             db=db,
                         )
                         continue
-            decision = await may_initiate(
-                item.kind,
-                now=now,
-                owner_created=item.source == "owner",
-                source="agenda_delivery",
-                refs=[item.id],
-                db=db,
-            )
+            # Claim first, then spend: a pass that loses the claim spends nothing.
+            token = uuid.uuid4().hex
+            if not await self._claim(item.id, token, now):
+                continue
+            try:
+                decision = await may_initiate(
+                    item.kind,
+                    now=now,
+                    owner_created=item.source == "owner",
+                    source="agenda_delivery",
+                    refs=[item.id],
+                    db=db,
+                )
+            except BaseException:
+                await self._release(item.id, token)
+                raise
             if not decision.allowed:
+                await self._release(item.id, token)
                 continue
             changed = extract_rows(
                 await db.query(
-                    "UPDATE $rid SET state = 'delivered', delivered_at = $now "
-                    "WHERE state = 'pending' RETURN AFTER",
-                    {"rid": _rid(item.id), "now": now},
+                    "UPDATE $rid SET state = 'delivered', delivered_at = $now, "
+                    "delivery_claim = NONE, delivery_claimed_at = NONE "
+                    "WHERE state = 'pending' AND delivery_claim = $claim RETURN AFTER",
+                    {"rid": _rid(item.id), "now": now, "claim": token},
                 )
             )
             if not changed:
-                continue
+                continue  # dismissed or expired while claimed
             item = _to_item(changed[0])
             await _learning.record_delivered(item.kind, db)
             delivered.append(item)

@@ -69,23 +69,58 @@ class Budget:
         return self.exhausted() is not None
 
 
+PAID_AT_ZERO = "spend_usd (ceiling 0, paid model)"
+
+
+def investigation_model() -> str:
+    """The model investigations call (B4-02): AURA_INVESTIGATION_MODEL, else the active L2."""
+    return settings.investigation_model or settings.active_l2_model
+
+
+def is_free_model(model: str) -> bool:
+    """A local model (``local/`` prefix) or one listed in AURA_CURIOSITY_FREE_MODELS (BH-02)."""
+    model = (model or "").strip()
+    if not model:
+        return False
+    if model.startswith("local/"):
+        return True
+    return model in {m.strip() for m in settings.curiosity_free_models if isinstance(m, str)}
+
+
+def refusal(budget: "Budget") -> str | None:
+    """Why an investigation may not start now, or None (BH-02).
+
+    A reached ceiling first; then, with a spend ceiling of 0, any paid investigation
+    model: ceiling 0 means she never pays for a self-started investigation.
+    """
+    exhausted = budget.exhausted()
+    if exhausted:
+        return exhausted
+    if settings.curiosity_daily_spend_usd <= 0 and not is_free_model(investigation_model()):
+        return PAID_AT_ZERO
+    return None
+
+
 async def _get_or_create_row(db: Any, day: str) -> dict[str, Any]:
-    """Read or create the curiosity_budget row for ``day``."""
+    """Read or create the curiosity_budget row for ``day``.
+
+    BH-03: the create is atomic (INSERT IGNORE), so two first calls of a day never
+    race on CREATE; an existing row and its counters are left untouched.
+    """
     rid = _make_rid(day)
     rows = extract_rows(await db.query("SELECT * FROM $rid", {"rid": rid}))
     if rows:
         return rows[0]
-    # Create with defaults
-    now = get_clock().now()
-    data = {
+    await db.query("INSERT IGNORE INTO curiosity_budget $data", {"data": {
+        "id": rid,
         "day": day,
         "investigations": 0,
         "tokens": 0,
         "spend_usd": 0.0,
-        "updated_at": now,
-    }
-    await db.query("CREATE $rid CONTENT $data", {"rid": rid, "data": data})
-    return data
+        "updated_at": get_clock().now(),
+    }})
+    rows = extract_rows(await db.query("SELECT * FROM $rid", {"rid": rid}))
+    return rows[0]
 
 
 async def load_budget(db: Any = None, now: datetime | None = None) -> Budget:

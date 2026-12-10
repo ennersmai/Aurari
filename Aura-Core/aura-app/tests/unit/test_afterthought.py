@@ -16,7 +16,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from aura.api.routes import chat as chat_routes
-from aura.autonomy import channel
+from aura.autonomy import channel, controls, registry
 from aura.clock import Clock, FakeClock, set_clock
 from aura.config import settings
 from aura.orchestrator import afterthought
@@ -46,10 +46,21 @@ def _isolate(monkeypatch, tmp_path):
     monkeypatch.setattr(settings, "tier_profiles_enabled", True)
     monkeypatch.setattr(settings, "aura_ws_aura_enabled", False)
     monkeypatch.setattr(settings, "model_stack_index", 2)
+    # BH-01: Afterthought passes the autonomy gate; level 2 (Proactive) allows it.
+    monkeypatch.setattr(settings, "autonomy_enabled", True)
+    monkeypatch.setattr(settings, "autonomy_default_level", "2")
+    monkeypatch.setattr(settings, "app_timezone", "UTC")
+    monkeypatch.setattr(settings, "quiet_hours_start", "22:00")
+    monkeypatch.setattr(settings, "quiet_hours_end", "08:00")
+    monkeypatch.setattr(settings, "goals_v2_enabled", False)
+    controls.reset_cache()
+    registry.reset()
     afterthought._in_flight.clear()
     set_clock(FakeClock(_START))
     yield
     set_clock(Clock())
+    controls.reset_cache()
+    registry.reset()
     reset_tier_cache()
 
 
@@ -101,10 +112,27 @@ async def _followups(db):
     )
 
 
-async def _traces(db):
+async def _all_traces(db):
     return await db.query(
         "SELECT * FROM autonomy_trace WHERE source = $s ORDER BY at", {"s": "afterthought"}
     )
+
+
+async def _traces(db):
+    """Afterthought outcome rows (without the gate's initiate rows)."""
+    return [t for t in await _all_traces(db) if not t["action"].startswith("initiate:")]
+
+
+async def _gate(db):
+    """(action, allowed, reason) of the gate rows Afterthought wrote, sorted (the
+    FakeClock gives them all the same ``at``)."""
+    return sorted((t["action"], t.get("allowed"), t["why"]) for t in await _all_traces(db)
+            if t["action"].startswith("initiate:"))
+
+
+async def _used(db):
+    state = await controls.budget_state(db=db)
+    return {r: v["used"] for r, v in state["resources"].items()}
 
 
 # ------------------------------------------------------------------- parsing
@@ -298,6 +326,121 @@ async def test_followup_reaches_the_route_and_the_channel(db, monkeypatch):
     channel.reset()
 
 
+# ------------------------------------------------------- BH-01 autonomy gate
+
+
+async def test_allowed_path_spends_one_sage_and_one_message_unit(db):
+    layers = FakeLayers(_verdict())
+    assert await _run(db, layers) == "posted"
+    used = await _used(db)
+    assert used["sage_calls"] == 1 and used["messages"] == 1
+    assert await _gate(db) == [
+        ("initiate:afterthought", True, "level_2"),
+        ("initiate:afterthought", True, "level_2"),
+        ("initiate:sage_call", True, "level_2"),
+    ]
+
+
+async def _assert_no_call_no_post(db, layers, reason):
+    assert await _run(db, layers) == "refused"
+    assert layers.calls == []  # no Sage call, no writer call
+    assert await _followups(db) == []
+    refused = [g for g in await _gate(db) if g[1] is False]
+    assert len(refused) == 1 and refused[0][2] == reason
+    assert (await _used(db))["sage_calls"] == 0
+
+
+async def test_kill_switch_stops_it(db):
+    await controls.set_killed(True, db)
+    await _assert_no_call_no_post(db, FakeLayers(_verdict()), "killed")
+
+
+async def test_level_0_stops_it(db):
+    await controls.set_level(0, db)
+    await _assert_no_call_no_post(db, FakeLayers(_verdict()), "level_0_reactive")
+
+
+async def test_level_1_stops_it(db):
+    await controls.set_level(1, db)
+    await _assert_no_call_no_post(db, FakeLayers(_verdict()), "level_1_excludes_kind")
+
+
+async def test_autonomy_flag_off_stops_it(db, monkeypatch):
+    monkeypatch.setattr(settings, "autonomy_enabled", False)
+    await _assert_no_call_no_post(db, FakeLayers(_verdict()), "autonomy_disabled")
+
+
+async def test_muted_afterthought_kind_stops_it(db):
+    await controls.mute_kind("afterthought", db)
+    await _assert_no_call_no_post(db, FakeLayers(_verdict()), "kind_muted")
+
+
+async def test_muted_sage_call_stops_it(db):
+    await controls.mute_kind("sage_call", db)
+    await _assert_no_call_no_post(db, FakeLayers(_verdict()), "kind_muted")
+
+
+async def test_empty_message_budget_costs_no_sage_call(db, monkeypatch):
+    monkeypatch.setattr(settings, "autonomy_budget_messages_level2", 0)
+    await _assert_no_call_no_post(db, FakeLayers(_verdict()), "budget_exhausted:messages")
+
+
+async def test_empty_sage_budget_stops_it(db, monkeypatch):
+    monkeypatch.setattr(settings, "autonomy_budget_sage_calls_level2", 0)
+    await _assert_no_call_no_post(db, FakeLayers(_verdict()), "budget_exhausted:sage_calls")
+
+
+async def test_kill_during_the_sage_call_stops_the_post(db):
+    gate = asyncio.Event()
+    layers = FakeLayers(_verdict(), gate=gate)
+    task = asyncio.create_task(_run(db, layers))
+    for _ in range(50):
+        if layers.sage_calls():
+            break
+        await asyncio.sleep(0.01)
+    assert len(layers.sage_calls()) == 1
+    await controls.set_killed(True, db)
+    gate.set()
+    assert await task == "refused"
+    assert len(layers.calls) == 1  # no writer call
+    assert await _followups(db) == []
+    assert (await _used(db))["messages"] == 0
+    assert ("initiate:afterthought", False, "killed") in await _gate(db)
+
+
+async def test_quiet_hours_hold_the_post(db):
+    set_clock(FakeClock(datetime(2026, 1, 1, 23, 0, 0, tzinfo=timezone.utc)))
+    layers = FakeLayers(_verdict())
+    assert await _run(db, layers) == "held"
+    assert len(layers.sage_calls()) == 1 and len(layers.calls) == 1  # no writer call
+    assert await _followups(db) == []
+    traces = await _traces(db)
+    assert [t["action"] for t in traces] == ["afterthought:held"]
+    assert "The migration locks the users table." in traces[0]["why"]
+    used = await _used(db)
+    assert used["sage_calls"] == 1 and used["messages"] == 0
+
+
+async def test_kill_switch_cancels_an_in_flight_afterthought(db, monkeypatch):
+    monkeypatch.setattr(registry, "_abort_delegations", AsyncMock(return_value=[]))
+    monkeypatch.setattr(registry, "_cancel_autonomous_graphs", AsyncMock(return_value=([], [])))
+    gate = asyncio.Event()  # never set: Sage hangs
+    layers = FakeLayers(_verdict(), gate=gate)
+    task = asyncio.create_task(_run(db, layers))
+    registry.register_autonomous_task(task, "afterthought", CONV)
+    for _ in range(50):
+        if layers.sage_calls():
+            break
+        await asyncio.sleep(0.01)
+    assert len(layers.sage_calls()) == 1
+    result = await registry.kill(db)
+    assert task.cancelled()
+    assert {"kind": "afterthought", "owner_ref": CONV} in result["stopped"]
+    assert registry.registered() == []
+    assert await _followups(db) == []
+    assert afterthought._in_flight == set()
+
+
 # --------------------------------------------------------------- coordinator
 
 
@@ -418,3 +561,31 @@ async def test_afterthought_error_never_reaches_the_turn(orch, monkeypatch, capl
     await asyncio.sleep(0)
     assert "Afterthought task failed: boom" in caplog.text
     assert orch.__dict__["_afterthought_tasks"] == set()
+
+
+async def test_turn_registers_the_task_with_the_autonomy_registry(orch, monkeypatch):
+    never = asyncio.Event()
+
+    async def slow(**kwargs):
+        await never.wait()
+
+    monkeypatch.setattr(afterthought, "run", slow)
+    await _turn(orch)
+    assert registry.registered() == [{"kind": "afterthought", "owner_ref": "c1"}]
+    cancelled = await registry.cancel_all("test")
+    assert cancelled == [{"kind": "afterthought", "owner_ref": "c1"}]
+    assert orch.__dict__["_afterthought_tasks"] == set()
+    assert registry.registered() == []
+
+
+async def test_killed_turn_schedules_nothing(orch):
+    controls._cache = controls.Controls(level=2, killed=True)
+    assert await _turn(orch) == "resp"
+    orch._at_run.assert_not_called()
+    assert registry.registered() == []
+
+
+async def test_flag_off_registers_nothing(orch, monkeypatch):
+    monkeypatch.setattr(settings, "afterthought_enabled", False)
+    assert await _turn(orch) == "resp"
+    assert registry.registered() == []

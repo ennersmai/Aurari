@@ -87,6 +87,10 @@ async def _active_goal(goal_id: str, db: Any) -> dict[str, Any] | None:
     return rows[0]
 
 
+# Strong references to running read pursuits (BH-04, finding A5).
+_PURSUIT_TASKS: set = set()
+
+
 async def _start_read_pursuit(goal_id: str, budget: dict[str, int]) -> str:
     """Start a read-only pursuit in the background. The engine runs the autonomy gate
     (may_initiate) itself; tool calls inside it carry no grant, so only reads run."""
@@ -105,6 +109,8 @@ async def _start_read_pursuit(goal_id: str, budget: dict[str, int]) -> str:
         if not t.cancelled() and t.exception() is not None:
             logger.warning("read pursuit of %s ended: %s", goal_id, t.exception())
 
+    _PURSUIT_TASKS.add(task)
+    task.add_done_callback(_PURSUIT_TASKS.discard)
     task.add_done_callback(_log)
     return "started"
 

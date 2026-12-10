@@ -11,7 +11,7 @@ All defaults below approved by Mai on 2026-12-10 (item 16: upgrade OpenCode inst
 - [x] Approve the Mission Control layout: docs/ui/mission_control.md (P2-14 A). Approved 2026-12-10.
 
 **Money and models**
-- [x] Curiosity daily spend cap `AURA_CURIOSITY_DAILY_SPEND_USD` [0 = she never investigates on her own; e.g. 0.50 to turn it on].
+- [x] Curiosity daily spend cap `AURA_CURIOSITY_DAILY_SPEND_USD` [0 = she never investigates on her own with a paid model; free or local models listed in `AURA_CURIOSITY_FREE_MODELS` still may; e.g. 0.50 to allow paid].
 - [x] Memory extraction model `memory_extraction_model` [your L2 model].
 - [x] Swift/Sage helper models for consult [your L4/L2 models]. Council (P2-29) needs `AURA_SWIFT_POOL` (and POOL1/POOL2) to hold models from at least two families other than Sage's, or it refuses to run.
 - [x] Embedding model: keep local nomic-embed-text-v1.5? [keep].
@@ -185,3 +185,5 @@ All defaults below approved by Mai on 2026-12-10 (item 16: upgrade OpenCode inst
 - **2026-12-11 FU-10 OpenCode v2.5.1:** pinned to v2.5.1. Aura's own server gets a headless Playwright browser, usable only by aura-build and only after asking you (the built-in browser is desktop-only). It also fixed client bugs that would have made delegation summaries, review verdicts and changed-file lists empty on a live run. Live steps are in the Check list. Tightening by default (FU-13): no OpenCode agent may start subagents on its own, and each approval covers one call instead of the rest of the session.
 
 - **2026-12-11 FU-14:** library cards now match by meaning, not only shared words (`AURA_LIBRARY_SEMANTIC_ENABLED`, on whenever the library is on). The floor 0.55 and the weights are untuned; check them on real cards.
+
+- **2026-12-11 bug-hunt fixes (docs/audit/bug_hunt_2026-12-10.md):** Afterthought now goes through the autonomy gate like everything self-started: it needs `AURA_AUTONOMY_ENABLED` and level 2 or more, spends one Sage call and one message from the daily budget, is stopped by the kill switch, level 0/1 and mutes, and in quiet hours its follow-up is held (trace only). It can be muted on its own (kind `afterthought`). Deliveries now spend the budget once even when passes overlap, and the first budget use of a day no longer errors.

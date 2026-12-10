@@ -3131,3 +3131,6 @@ TaskQueueService could not write to a database built from the real schema script
 - Full suite: 2189 passed, 5 skipped; vitest 213 passed; frontend build ok.
 - FU-14 semantic matching for library cards (one message embedding per turn shared with skills): Sonnet. Passed review.
 - Final full suite: 2197 passed, 5 skipped. Phase 2 plan cards all built; remaining items are Mai's live checks (FOR_MAI Check list) and V5..V7 (parked until the avatar asset exists).
+- Bug hunt (docs/audit/bug_hunt_2026-12-10.md): 5 findings carded as BH-01..BH-04.
+- BH-01 Afterthought through may_initiate + kill registry: Opus. BH-02 ceiling 0 refuses paid investigations, research text path records cost: Opus. BH-03 delivery claim-then-spend, INSERT IGNORE day rows: Opus. BH-04 background task references: Sonnet. All passed review.
+- Full suite: 2234 passed, 5 skipped.

@@ -529,11 +529,21 @@ class TaskGraphScheduler:
                     return
                 except Exception as exc:
                     logger.warning("research node native tools failed; using text: %s", exc)
+            # BH-02: ask for usage so the text path (and the final round) reports real cost,
+            # as plain_call_with_usage does (FU-03). Local providers drop the kwarg.
             text = await client.complete(
                 messages=[{"role": "system", "content": system if final else text_system},
                           {"role": "user", "content": loop_input}],
-                model=model, temperature=0.3, max_tokens=settings.inference_max_tokens)
-            yield text or ""
+                model=model, temperature=0.3, max_tokens=settings.inference_max_tokens,
+                usage={"include": True})
+            usage = getattr(text, "usage", None)
+            yield str(text or "")
+            cost = usage.get("cost_usd") if isinstance(usage, dict) else None
+            if cost is not None:
+                # Reported cost, 0 included (a free route). None: unknown, nothing recorded.
+                if cost > 0:
+                    add_spend(float(cost))
+                yield RoundUsage(float(cost))
 
         async def _final(loop_input: str, round_idx: int) -> AsyncIterator[Any]:
             async for item in _round(loop_input, round_idx, final=True):

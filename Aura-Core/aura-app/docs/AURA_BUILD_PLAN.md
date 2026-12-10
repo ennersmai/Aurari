@@ -3484,3 +3484,32 @@ Every item in wave 5 ships behind a flag with an ablation test, and is removed i
 - **Files:** `src/aura/engines/library/search.py`, `src/aura/engines/library/store.py` (store a card embedding on write), schema (`option<array<float>>`), `tests/unit/test_library.py`, `tests/scenarios/test_transfer_embedded.py`
 - **Change:** card ranking (presence and `library_lookup`) adds embedding similarity between the turn message and the card (title + summary + key rules), using the same embeddings client and the same score blend as skill presence (cosine plus the keyword score), so a request that shares meaning but not words with a card still surfaces it. No model call beyond the existing embedding. Cards without an embedding fall back to keywords.
 - **Tests:** the P2-37 AI-dev prompt in its original wording ("asks the model to pull the invoice total...") surfaces the card; unrelated filler turns still surface nothing; keyword-only fallback unchanged.
+
+---
+
+## Bug-hunt fixes (docs/audit/bug_hunt_2026-12-10.md)
+
+**BH-01 Afterthought goes through the autonomy gate and the kill switch (A1)**
+- **Tier:** frontier (Opus)
+- **Files:** `src/aura/orchestrator/afterthought.py`, `src/aura/orchestrator/coordinator.py` (`_maybe_schedule_afterthought` only), `src/aura/autonomy/controls.py` (a kind if needed), `src/aura/autonomy/registry.py`, `tests/unit/test_afterthought.py`
+- **Change:** before the Sage call, `may_initiate("sage_call", source="afterthought", refs=[conversation_id])`; before posting, a message-kind check that spends one message unit (new kind `afterthought` at the level of `share`, or reuse `share`; state which). Refused at either point: no call or no post, trace row. Register the task with the autonomy registry so `set_killed` cancels one in flight. Quiet hours: hold the post (store as trace only) rather than deliver.
+- **Tests:** kill switch, level 0, muted kind and quiet hours each stop it (no Sage call or no post); allowed path spends one sage unit and one message unit; set_killed cancels an in-flight task; flag off unchanged.
+
+**BH-02 Ceiling 0 really means no paid self-started investigation (A2)**
+- **Tier:** frontier (Opus: money and the gate)
+- **Depends on:** BH-03
+- **Files:** `src/aura/autonomy/budget.py`, `src/aura/orchestrator/workspace.py` (`attend`), `src/aura/executor/task_scheduler.py` (`_research_round` text path), `src/aura/config.py`, tests in `tests/unit/test_curiosity_budget.py`
+- **Change:** with `curiosity_daily_spend_usd == 0`, `investigate` proposals are refused ("daily budget reached: spend_usd (ceiling 0, paid model)") unless the investigation model is local (`local/` prefix) or listed in a new `AURA_CURIOSITY_FREE_MODELS` (default empty). Separately, the research text path returns provider usage and cost (reuse `plain_call_with_usage` / `UsageText` from FU-03) so recorded spend is real on every path, including the final round.
+- **Tests:** ceiling 0 with a paid model refuses; ceiling 0 with a free-listed or local model allows; a positive ceiling closes once real recorded cost reaches it; the text path records cost.
+
+**BH-03 Delivery spends once; the first spends of a day never raise (A3, A4)**
+- **Tier:** frontier (Opus: concurrency and persistence)
+- **Files:** `src/aura/autonomy/delivery.py` (`deliver_due`), `src/aura/autonomy/controls.py` (budget row creation), `src/aura/autonomy/budget.py` (`_get_or_create_row`), tests
+- **Change:** `deliver_due` claims the item first (pending -> delivering in one conditional UPDATE), then calls the gate with spend, then marks delivered; a refused gate returns the item to pending. Add an `asyncio.Lock` around a pass as well. Replace every read-then-CREATE for day rows with an atomic create-if-missing (`UPSERT ... MERGE` or catching the already-exists error and continuing).
+- **Tests:** two concurrent `deliver_due` spend exactly one unit for one item; three concurrent first `may_initiate` calls of a day all return Decisions; concurrent `record_spend` on a fresh day sums correctly.
+
+**BH-04 Keep references to background tasks (A5)**
+- **Tier:** bulk (Sonnet)
+- **Files:** `src/aura/orchestrator/coordinator.py` (the post-response chain `create_task` only), `src/aura/tools/request_pursuit.py`, tests
+- **Change:** hold the tasks in a module-level set with `add_done_callback(set.discard)`, as `_start_background_appraisal` does.
+- **Tests:** the task is in the set while running and gone after; a failing task is logged, not lost.

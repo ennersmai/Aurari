@@ -198,7 +198,7 @@ class InvestigationRunner:
 
     async def _drive(self, sched: TaskGraphScheduler, executor: _ReadOnlyExecutor, question: dict[str, Any],
                      st: _Run, budget: InvestigationBudget, token: Any) -> str:
-        model = settings.investigation_model or settings.active_l2_model
+        model = curiosity_budget.investigation_model()
         defs = _research_tool_definitions()
         inner_round, inner_final = sched._research_round(defs, model, lambda usd: None)
 
@@ -223,6 +223,13 @@ class InvestigationRunner:
                     st.cost += float(item.cost)
                 yield item
 
+        async def generate_final(loop_input: str, idx: int):
+            # BH-02: the closing round is a paid call too; count its reported cost.
+            async for item in inner_final(loop_input, idx):
+                if isinstance(item, RoundUsage):
+                    st.cost += float(item.cost)
+                yield item
+
         briefing = f"Question: {question.get('content')}\nAnswer it from sources; every claim names its source."
         if st.prior_notes:
             briefing += _RESUME_NOTE + cap_report(st.prior_notes)
@@ -230,7 +237,7 @@ class InvestigationRunner:
         async for ev in run_tool_loop(
             user_input=briefing,
             generate_round=generate_round,
-            generate_final=inner_final,
+            generate_final=generate_final,
             tool_executor=executor,
             requester_role="owner",
             venue="app",

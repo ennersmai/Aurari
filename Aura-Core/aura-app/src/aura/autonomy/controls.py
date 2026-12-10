@@ -56,6 +56,8 @@ KIND_MIN_LEVEL: dict[str, int] = {
     "observation": 2,
     "reminder": 2,
     "share": 2,
+    # BH-01: the Afterthought follow-up message, at the level of share (own kind, own mute).
+    "afterthought": 2,
     "start_conversation": 2,
     "propose_goal": 2,
     "investigate": 2,
@@ -72,7 +74,7 @@ KIND_MIN_LEVEL: dict[str, int] = {
 # Kinds that spend a message (agenda kinds spend one when the deliverer sends them).
 MESSAGE_KINDS = frozenset({
     "finding", "task_done", "needs_decision", "question_for_you", "reminder", "observation",
-    "share", "start_conversation",
+    "share", "start_conversation", "afterthought",
 })
 BUDGET_RESOURCES = ("messages", "sage_calls", "task_graphs")
 _RID = RecordID("autonomy_control", "main")
@@ -347,10 +349,12 @@ async def _spend(resource: str, limit: int, now: datetime, db: Any) -> tuple[boo
         raise ValueError(f"unknown budget resource: {resource}")
     day = day_key(now)
     rid = _budget_rid(day)
-    if not await _budget_row(day, db):
-        await db.query("CREATE $rid CONTENT $data", {"rid": rid, "data": {
-            "day": day, "messages": 0, "sage_calls": 0, "task_graphs": 0, "updated_at": now,
-        }})
+    # BH-03: atomic create-if-missing. A read-then-CREATE raced (two first spends of
+    # a day both saw no row; the second CREATE raised). INSERT IGNORE leaves an
+    # existing row, and its counters, untouched.
+    await db.query("INSERT IGNORE INTO autonomy_budget $data", {"data": {
+        "id": rid, "day": day, "messages": 0, "sage_calls": 0, "task_graphs": 0, "updated_at": now,
+    }})
     # One conditional UPDATE, so the check and the increment are not split.
     rows = extract_rows(await db.query(
         f"UPDATE $rid SET {resource} += 1, updated_at = $now WHERE {resource} < $limit RETURN AFTER",

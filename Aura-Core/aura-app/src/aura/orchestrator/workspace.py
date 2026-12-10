@@ -446,9 +446,10 @@ class Workspace:
             elif p.cost.risk != RiskLevel.READ and not budget.allow_risk:
                 reason = "risk_not_allowed"
             elif p.kind == ProposalKind.INVESTIGATE and curiosity_budget_obj is not None and (
-                exhausted := curiosity_budget_obj.exhausted()
+                exhausted := curiosity_budget.refusal(curiosity_budget_obj)
             ):
-                # B4-03 (T6). Within budget, the proposal still goes through may_initiate below.
+                # B4-03 (T6); BH-02: ceiling 0 refuses a paid investigation model.
+                # Within budget, the proposal still goes through may_initiate below.
                 reason = f"daily budget reached: {exhausted}"
             else:
                 # P2-33: scoring only checks the budget; the act that follows (the

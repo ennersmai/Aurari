@@ -35,6 +35,12 @@ DEFINE FIELD IF NOT EXISTS resolved_at ON agenda_item TYPE option<datetime>;
 DEFINE FIELD IF NOT EXISTS source ON agenda_item TYPE string DEFAULT '';
 DEFINE FIELD IF NOT EXISTS due_at ON agenda_item TYPE option<datetime>;
 DEFINE INDEX IF NOT EXISTS agenda_item_state ON agenda_item FIELDS state;
+-- BH-03: a delivery pass claims a pending item before the gate spends budget.
+-- A claim field, not a 'delivering' state: the item stays 'pending' for every
+-- other reader (list, dismiss, expire, offer, learning) and a stale claim from a
+-- crashed pass is simply taken over.
+DEFINE FIELD IF NOT EXISTS delivery_claim ON agenda_item TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS delivery_claimed_at ON agenda_item TYPE option<datetime>;
 
 -- Goals v2 (B3-01): optional fields so existing goal rows still load.
 DEFINE FIELD IF NOT EXISTS criteria ON goal TYPE option<array<object>> FLEXIBLE;

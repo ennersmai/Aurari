@@ -2601,6 +2601,12 @@ class Settings(BaseSettings):
         description="Maximum USD spend per local day for curiosity. 0 = only free routes (B4-03).",
         ge=0.0,
     )
+    curiosity_free_models: list[str] = Field(
+        default_factory=list,
+        validation_alias="AURA_CURIOSITY_FREE_MODELS",
+        description="Models that cost nothing, as a JSON list. With AURA_CURIOSITY_DAILY_SPEND_USD=0 "
+                    "she investigates only with one of these or a local/ model (BH-02).",
+    )
 
     investigation_max_tokens: int = Field(
         default=20000,

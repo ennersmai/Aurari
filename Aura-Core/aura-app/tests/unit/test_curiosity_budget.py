@@ -149,6 +149,7 @@ async def test_zero_spend_ceiling_allows_free_routes(db, monkeypatch):
     """Ceiling 0: tokens count, zero provider cost spends nothing, so free runs go on."""
     d, ws, clock = db
     monkeypatch.setattr(settings, "curiosity_daily_spend_usd", 0.0)
+    monkeypatch.setattr(settings, "investigation_model", "local/llama3.2")  # BH-02: a free route
     await curiosity_budget.record_spend(investigations=1, tokens=300, spend_usd=0.0, db=d)
     ws.post(_investigate_proposal("question:1"))
     assert await ws.run_cycle(budget=_B) is not None
@@ -169,6 +170,7 @@ async def test_zero_spend_ceiling_blocks_after_paid_spend(db, monkeypatch):
     """Ceiling 0 means free routes only: any recorded paid spend closes the day."""
     d, ws, clock = db
     monkeypatch.setattr(settings, "curiosity_daily_spend_usd", 0.0)
+    monkeypatch.setattr(settings, "investigation_model", "local/llama3.2")  # closed by spend, not model
     await curiosity_budget.record_spend(investigations=1, tokens=10, spend_usd=0.01, db=d)
     ws.post(_investigate_proposal("question:paid"))
     assert await ws.run_cycle(budget=WorkspaceBudget(tokens=10000, seconds=100.0)) is None
@@ -181,3 +183,153 @@ async def test_record_spend_creates_the_day_row(db):
     await curiosity_budget.record_spend(investigations=1, tokens=50, db=d)
     rem = await curiosity_budget.get_remaining(db=d)
     assert rem["investigations_used"] == 1 and rem["tokens_used"] == 50
+
+
+# --- BH-02: ceiling 0 really means no paid self-started investigation -------------
+
+_PAID_AT_ZERO = "daily budget reached: spend_usd (ceiling 0, paid model)"
+
+
+async def test_zero_ceiling_paid_model_refuses(db, monkeypatch):
+    """A2: no spend recorded yet, but the investigation model is paid: refused before any call."""
+    d, ws, clock = db
+    monkeypatch.setattr(settings, "curiosity_daily_spend_usd", 0.0)
+    monkeypatch.setattr(settings, "investigation_model", "openrouter/paid-model")
+    monkeypatch.setattr(settings, "curiosity_free_models", [])
+    ws.post(_investigate_proposal("question:paid0"))
+    assert await ws.run_cycle(budget=_B) is None
+    assert _PAID_AT_ZERO in await _rejections(d)
+
+
+async def test_zero_ceiling_default_l2_model_refuses(db, monkeypatch):
+    """No AURA_INVESTIGATION_MODEL: the active L2 is used, and a paid L2 is refused."""
+    d, ws, clock = db
+    monkeypatch.setattr(settings, "curiosity_daily_spend_usd", 0.0)
+    monkeypatch.setattr(settings, "investigation_model", "")
+    monkeypatch.setattr(settings, "curiosity_free_models", [])
+    assert not curiosity_budget.is_free_model(curiosity_budget.investigation_model())
+    ws.post(_investigate_proposal("question:l2"))
+    assert await ws.run_cycle(budget=_B) is None
+    assert _PAID_AT_ZERO in await _rejections(d)
+
+
+@pytest.mark.parametrize("model,free_list", [
+    ("vendor/free-model:free", ["vendor/free-model:free"]),
+    ("local/llama3.2", []),
+])
+async def test_zero_ceiling_free_or_local_model_allows(db, monkeypatch, model, free_list):
+    d, ws, clock = db
+    monkeypatch.setattr(settings, "curiosity_daily_spend_usd", 0.0)
+    monkeypatch.setattr(settings, "investigation_model", model)
+    monkeypatch.setattr(settings, "curiosity_free_models", free_list)
+    ws.post(_investigate_proposal("question:free"))
+    w = await ws.run_cycle(budget=_B)
+    assert w is not None and w.proposal.kind == ProposalKind.INVESTIGATE
+
+
+async def test_positive_ceiling_allows_paid_model(db, monkeypatch):
+    d, ws, clock = db
+    monkeypatch.setattr(settings, "investigation_model", "openrouter/paid-model")
+    ws.post(_investigate_proposal("question:paid"))
+    assert await ws.run_cycle(budget=_B) is not None
+
+
+class _UsageLLM:
+    """Fake provider: text replies carry a reported cost as FU-03 UsageText."""
+
+    def __init__(self, reply="ok.", cost=0.01, final_reply="ok.", final_cost=0.02):
+        self.reply, self.cost, self.final_reply, self.final_cost = reply, cost, final_reply, final_cost
+        self.kwargs: list[dict] = []
+
+    async def complete(self, messages, model=None, **kw):
+        from aura.llm.tool_calls import UsageText
+
+        self.kwargs.append(kw)
+        final = "To call a tool" not in messages[0]["content"]
+        text, cost = (self.final_reply, self.final_cost) if final else (self.reply, self.cost)
+        return UsageText(text, {"tokens_in": 10, "tokens_out": 5, "cost_usd": cost})
+
+
+class _Exec:
+    """Fake tool executor: one fixed call in every CALL reply."""
+
+    def extract_tool_calls(self, text):
+        return [{"tool": "web_search", "arguments": {"q": "x"}}] if "CALL" in text else []
+
+    async def execute_and_feedback(self, calls, **kw):
+        return "result"
+
+
+async def test_text_path_records_cost_every_round_including_final(monkeypatch):
+    """The research text path reports provider cost on normal and final rounds, once each."""
+    from aura.executor.task_scheduler import TaskGraphScheduler
+    from aura.orchestrator.tool_loop import RoundUsage
+
+    monkeypatch.setattr(settings, "l3_native_tools", False)
+    llm = _UsageLLM(reply="CALL", cost=0.01, final_cost=0.02)
+    sched = TaskGraphScheduler(llm_client=llm, executor=_Exec())
+    spent: list[float] = []
+    gen_round, gen_final = sched._research_round([], "openrouter/paid-model", spent.append)
+    items = [i async for i in gen_round("go", 1)]
+    assert items[0] == "CALL" and type(items[0]) is str
+    assert [i.cost for i in items if isinstance(i, RoundUsage)] == [0.01]
+    items = [i async for i in gen_final("go", 2)]
+    assert [i.cost for i in items if isinstance(i, RoundUsage)] == [0.02]
+    assert spent == [0.01, 0.02]  # task graph add_spend: once per call, no double count
+    assert all(k.get("usage") == {"include": True} for k in llm.kwargs)
+
+
+@pytest.mark.parametrize("cost,expected_usage,expected_spend", [(0.0, [0.0], []), (None, [], [])])
+async def test_text_path_zero_or_unreported_cost(monkeypatch, cost, expected_usage, expected_spend):
+    """Reported 0 is a free call (RoundUsage(0), nothing spent); unreported cost records nothing."""
+    from aura.executor.task_scheduler import TaskGraphScheduler
+    from aura.orchestrator.tool_loop import RoundUsage
+
+    monkeypatch.setattr(settings, "l3_native_tools", False)
+    sched = TaskGraphScheduler(llm_client=_UsageLLM(cost=cost), executor=_Exec())
+    spent: list[float] = []
+    gen_round, _ = sched._research_round([], "m", spent.append)
+    items = [i async for i in gen_round("go", 1)]
+    assert [i.cost for i in items if isinstance(i, RoundUsage)] == expected_usage
+    assert spent == expected_spend
+
+
+async def test_investigation_cost_includes_final_round(db, monkeypatch):
+    """Repeated calls stop the loop; the closing round's cost is counted and recorded."""
+    from aura.autonomy.investigation import InvestigationBudget, InvestigationRunner
+
+    d, ws, clock = db
+    monkeypatch.setattr(settings, "l3_native_tools", False)
+    monkeypatch.setattr(settings, "curiosity_daily_spend_usd", 10.0)
+    monkeypatch.setattr(settings, "tool_loop_budgets_enabled", True)  # the closing round exists here
+    q = (await d.query("CREATE question CONTENT $d", {"d": {
+        "content": "What does Pixel eat?", "visibility": "owner", "status": "open", "recorded_at": _START}}))[0]
+    llm = _UsageLLM(reply="CALL", cost=0.01, final_reply="ok.", final_cost=0.02)
+    runner = InvestigationRunner(llm_client=llm, executor=_Exec(), db=d)
+    r = await runner.run(q, "search", InvestigationBudget(10**6, 50, 60), None)
+    rounds = len(llm.kwargs) - 1
+    assert rounds == 3  # the third identical call stops the loop; then the closing round
+    assert r.cost_usd == pytest.approx(rounds * 0.01 + 0.02)
+    rem = await curiosity_budget.get_remaining(db=d)
+    assert rem["spend_usd_used"] == pytest.approx(r.cost_usd)
+
+
+async def test_positive_ceiling_closes_on_real_recorded_cost(db, monkeypatch):
+    """An investigation's reported cost reaches the ceiling; the next investigate is refused."""
+    from aura.autonomy.investigation import InvestigationBudget, InvestigationRunner
+
+    d, ws, clock = db
+    monkeypatch.setattr(settings, "l3_native_tools", False)
+    monkeypatch.setattr(settings, "curiosity_daily_spend_usd", 0.05)
+    monkeypatch.setattr(settings, "curiosity_daily_investigations", 10)
+    monkeypatch.setattr(settings, "investigation_model", "openrouter/paid-model")
+    q = (await d.query("CREATE question CONTENT $d", {"d": {
+        "content": "What does Pixel eat?", "visibility": "owner", "status": "open", "recorded_at": _START}}))[0]
+    ws.post(_investigate_proposal("question:before"))
+    assert await ws.run_cycle(budget=_B) is not None  # open before any spend
+    runner = InvestigationRunner(llm_client=_UsageLLM(reply="ok.", cost=0.05), executor=_Exec(), db=d)
+    r = await runner.run(q, "search", InvestigationBudget(10**6, 50, 60), None)
+    assert r.cost_usd == pytest.approx(0.05)
+    ws.post(_investigate_proposal("question:after"))
+    assert await ws.run_cycle(budget=_B) is None
+    assert "daily budget reached: spend_usd" in await _rejections(d)

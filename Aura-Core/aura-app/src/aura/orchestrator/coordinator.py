@@ -60,6 +60,21 @@ from aura.engines.emotion.system_events import tool_succeeded, tool_failed, self
 
 logger = logging.getLogger(__name__)
 
+# Strong references to post-response chain tasks until they end (BH-04, finding A5).
+_POST_RESPONSE_TASKS: set = set()
+
+
+def _hold_post_response_task(task: "asyncio.Task") -> "asyncio.Task":
+    _POST_RESPONSE_TASKS.add(task)
+
+    def _done(t: "asyncio.Task") -> None:
+        _POST_RESPONSE_TASKS.discard(t)
+        if not t.cancelled() and t.exception() is not None:
+            logger.warning("Post-response chain failed: %s", t.exception())
+
+    task.add_done_callback(_done)
+    return task
+
 
 TASK_UNAVAILABLE_NOTE = "Multi-agent work is not available on this tier."
 
@@ -1503,7 +1518,7 @@ Constraints:
         if trace is not None:
             trace.handed_off = True
             chain = turn_trace.run_post(trace, chain)
-        asyncio.create_task(chain)
+        _hold_post_response_task(asyncio.create_task(chain))
 
     def _count_user_turn(self, conversation_id: str | None) -> int:
         """Bump and return this conversation's user turn count (P2-30, in process)."""
@@ -1534,13 +1549,20 @@ Constraints:
 
         Owner turns in the app with a conversation only (the follow-up is posted into
         that conversation). The task holds a strong reference until it ends and logs
-        any failure; it never touches the reply.
+        any failure; it never touches the reply. BH-01: the task is registered with the
+        autonomy registry (the kill switch cancels it) and not started at all while the
+        kill switch is engaged; ``afterthought.run`` passes ``may_initiate`` itself.
         """
         if requester_role != "owner" or venue != "app" or not conversation_id:
             return None
         if not (response or "").strip() or not afterthought_allowed(profile, route, stakes):
             return None
+        from aura.autonomy import controls as autonomy_controls
+        from aura.autonomy import registry as autonomy_registry
         from aura.orchestrator import afterthought
+
+        if autonomy_controls.is_killed():
+            return None
 
         tasks = self.__dict__.setdefault("_afterthought_tasks", set())
         task = asyncio.create_task(afterthought.run(
@@ -1553,6 +1575,7 @@ Constraints:
             turns_now=lambda: self._user_turns(conversation_id),
         ))
         tasks.add(task)
+        autonomy_registry.register_autonomous_task(task, "afterthought", conversation_id)
 
         def _done(t: "asyncio.Task") -> None:
             tasks.discard(t)

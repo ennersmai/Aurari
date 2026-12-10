@@ -11,6 +11,19 @@ and Aura's reply, and must answer with one JSON object
 ``{"material": bool, "kind": correction | better_approach | risk | none, "addendum": str}``.
 Anything else is malformed and counts as not material.
 
+BH-01: Afterthought is self-started, so it passes the autonomy gate
+(:func:`aura.autonomy.controls.may_initiate`) like any other unprompted work:
+
+- Before the Sage call: a check of the ``afterthought`` message kind without
+  spending (so a muted kind, a too-low level or an empty message budget costs no
+  Sage call), then ``may_initiate("sage_call")``, which spends one Sage unit.
+- Before the writer call and the post: quiet hours hold the follow-up (the
+  addendum is kept in an ``autonomy_trace`` row only, no writer call, no
+  message); otherwise ``may_initiate("afterthought")`` spends one message unit.
+- Refused at any point: no further call, no post, an ``autonomy_trace`` row.
+  The coordinator registers the task with :mod:`aura.autonomy.registry`, so the
+  kill switch cancels one already in flight.
+
 - Material: L3 writes one follow-up from the addendum, posted into the
   conversation as an assistant message with ``meta.afterthought`` (persisted,
   returned by ``GET /chat/task-reports`` and pushed as ``chat_message`` on the
@@ -44,6 +57,7 @@ logger = logging.getLogger(__name__)
 
 KINDS = ("correction", "better_approach", "risk", "none")
 TRACE_SOURCE = "afterthought"
+MESSAGE_KIND = "afterthought"  # BH-01: autonomy kind of the follow-up (level 2, a message unit)
 MESSAGE_ID_PREFIX = "afterthought_"
 EARLY_OPENING = "Thinking about it more: "
 LATE_OPENING = "About your earlier question on {topic}: "
@@ -214,7 +228,8 @@ async def run(
 ) -> str:
     """Run one afterthought. Returns the outcome; never raises.
 
-    Outcomes: posted, not_material, malformed, duplicate, failed.
+    Outcomes: posted, not_material, malformed, duplicate, failed, refused
+    (the autonomy gate said no) and held (quiet hours).
     """
     key = question_key(conversation_id, question)
     if key in _in_flight:
@@ -244,6 +259,17 @@ async def _run(
     if await db.query("SELECT id FROM $rid", {"rid": rid}):
         return "duplicate"
 
+    from aura.autonomy import controls
+
+    # BH-01: a post that would be refused anyway costs no Sage call (no spend here).
+    pre = await controls.may_initiate(MESSAGE_KIND, source=TRACE_SOURCE, refs=refs,
+                                      spend=False, db=db)
+    if not pre.allowed:
+        return "refused"
+    gate = await controls.may_initiate("sage_call", source=TRACE_SOURCE, refs=refs, db=db)
+    if not gate.allowed:
+        return "refused"
+
     model = settings.sage_model_for()
     cost = {"model": model}
     text = await asyncio.wait_for(
@@ -264,6 +290,14 @@ async def _run(
             why += f": {_clip(verdict.addendum, 300)}"
         await _trace("afterthought:not_material", why, refs, cost, db)
         return "not_material"
+
+    if controls.quiet_hours_active():
+        await _trace("afterthought:held", f"quiet hours; held ({verdict.kind}): "
+                     f"{_clip(verdict.addendum, 1000)}", refs, cost, db)
+        return "held"
+    post = await controls.may_initiate(MESSAGE_KIND, source=TRACE_SOURCE, refs=refs, db=db)
+    if not post.allowed:
+        return "refused"
 
     body = await _write_body(layers, verdict, question, reply)
     later = turns_now() - question_turn
