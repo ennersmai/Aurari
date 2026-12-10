@@ -1450,6 +1450,59 @@ class Settings(BaseSettings):
         description="Number of top tools to return when selection runs",
         ge=1,
     )
+    # P2-19: three levels of tool presence (full, stub, absent) and find_capability.
+    tool_presence_enabled: bool = Field(
+        default=False,
+        validation_alias="AURA_TOOL_PRESENCE_ENABLED",
+        description="P2-19: offer tools at three levels. always_full tools and the top ranked up to "
+                    "the profile's full_tools_max get their full schema, the next up to "
+                    "stub_tools_max are one-line stubs (callable by name), the rest are absent; "
+                    "find_capability is always full. Off means the offered tools are exactly as before.",
+    )
+    tool_always_full: list[str] = Field(
+        default_factory=list,
+        validation_alias="AURA_TOOL_ALWAYS_FULL",
+        description="P2-19: tool names always offered at full presence (Mai's 3 to 5 most used), "
+                    "as a JSON list. Only tools the requester may use are ever offered.",
+    )
+    tool_precondition_budget_ms: int = Field(
+        default=50,
+        ge=1,
+        le=1000,
+        validation_alias="AURA_TOOL_PRECONDITION_BUDGET_MS",
+        description="P2-19: total time for tool preconditions per turn; preconditions not reached "
+                    "in time are skipped (the tool keeps its rank, without a note).",
+    )
+    tool_one_line_max_chars: int = Field(
+        default=100,
+        ge=20,
+        le=300,
+        validation_alias="AURA_TOOL_ONE_LINE_MAX_CHARS",
+        description="P2-19: longest one-line tool summary (the stub text).",
+    )
+    find_capability_max_results: int = Field(
+        default=5,
+        ge=1,
+        le=20,
+        validation_alias="AURA_FIND_CAPABILITY_MAX_RESULTS",
+        description="P2-19: most tools and skills find_capability returns.",
+    )
+    find_capability_name_weight: float = Field(
+        default=2.0,
+        ge=0.0,
+        le=10.0,
+        validation_alias="AURA_FIND_CAPABILITY_NAME_WEIGHT",
+        description="P2-19: weight of a keyword matching a tool or skill name, against 1.0 for a "
+                    "keyword in its one-liner or tags.",
+    )
+    find_capability_min_score: float = Field(
+        default=0.15,
+        ge=0.0,
+        le=10.0,
+        validation_alias="AURA_FIND_CAPABILITY_MIN_SCORE",
+        description="P2-19: lowest match score find_capability returns (keyword hits plus trigram "
+                    "similarity).",
+    )
     # =========================================================================
     # TIER PROFILES (P2-03)
     # =========================================================================
@@ -2727,6 +2780,43 @@ class Settings(BaseSettings):
         ge=1,
         validation_alias="AURA_INSPECTOR_TURNS_MAX_LIMIT",
         description="Largest page size GET /inspector/turns accepts (P2-15a).",
+    )
+
+    # P2-18: L3 prompt in cache order (stable prefix first), cache hints, 7.1 budgets.
+    prompt_cache_order_enabled: bool = Field(
+        default=False,
+        validation_alias="AURA_PROMPT_CACHE_ORDER_ENABLED",
+        description="P2-18: build the L3 prompt stable blocks first (protocol, identity, values, "
+                    "rules), then goals, then volatile blocks (time, recall, emotion, notes, skills, "
+                    "tools); send OpenRouter cache_control on the stable prefix for anthropic/* "
+                    "models; enforce the plan 7.1 token budgets. Off means today's prompt, byte for byte.",
+    )
+    prompt_budget_total_tokens: int = Field(
+        default=6000,
+        ge=500,
+        validation_alias="AURA_PROMPT_BUDGET_TOTAL_TOKENS",
+        description="Whole L3 context budget in estimated tokens (plan 7.1). When over, drop oldest "
+                    "history, then lowest-ranked recall items, then stubs beyond the profile limit (P2-18).",
+    )
+    prompt_budget_stable_tokens: int = Field(
+        default=1500,
+        ge=100,
+        validation_alias="AURA_PROMPT_BUDGET_STABLE_TOKENS",
+        description="Target for the stable prefix (plan 7.1). Never trimmed; an overrun is recorded "
+                    "on the turn trace (P2-18).",
+    )
+    prompt_budget_tools_tokens: int = Field(
+        default=1000,
+        ge=0,
+        validation_alias="AURA_PROMPT_BUDGET_TOOLS_TOKENS",
+        description="Target for tool definitions (plan 7.1). Over it, stubs beyond the profile limit "
+                    "are dropped (P2-18).",
+    )
+    prompt_budget_history_floor_messages: int = Field(
+        default=2,
+        ge=0,
+        validation_alias="AURA_PROMPT_BUDGET_HISTORY_FLOOR_MESSAGES",
+        description="Newest history messages the budget never drops (P2-18).",
     )
 
     # =========================================================================

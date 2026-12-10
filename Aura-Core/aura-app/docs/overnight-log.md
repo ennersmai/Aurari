@@ -3099,3 +3099,6 @@ TaskQueueService could not write to a database built from the real schema script
 - P2-15 split into P2-15a (backend, now) and P2-15b (frontend, waits for /design approval).
 - Full suite: 1835 passed, 4 skipped; vitest 121 passed; frontend build ok.
 - P2-15a turn trace (backend) and /inspector/turns API: Opus. Passed review; also fixed an existing crash (RoundUsage concatenated into text with native tools on and budgets off). Full suite: 1849 passed, 4 skipped.
+- P2-18 stable-first prompt, cache hints, prompt budgets: Opus. Passed review.
+- P2-19 tool presence (full/stub/absent), preconditions, stub upgrade, find_capability: Opus. Passed review (executor gates refactored into shared functions, same order and messages).
+- Full suite: 1888 passed, 4 skipped.

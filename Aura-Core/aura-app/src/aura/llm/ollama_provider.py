@@ -8,6 +8,7 @@ from typing import Any
 import httpx
 
 from aura.llm.tool_calls import (
+    LOCAL_UNSUPPORTED_KWARGS,
     ModelTurn,
     StreamToolCallAccumulator,
     parse_openai_tool_calls,
@@ -96,7 +97,7 @@ class OllamaClient:
             Generated text response
         """
         # Strip unsupported kwargs for Ollama
-        sanitized_kwargs = {k: v for k, v in kwargs.items() if k not in ("reasoning", "usage")}
+        sanitized_kwargs = {k: v for k, v in kwargs.items() if k not in LOCAL_UNSUPPORTED_KWARGS}
 
         payload = {
             "model": model,
@@ -160,7 +161,7 @@ class OllamaClient:
         Same payload and error mapping as :meth:`complete`; Ollama keeps no
         retry or fallback of its own, so the unified client supplies those.
         """
-        sanitized_kwargs = {k: v for k, v in kwargs.items() if k not in ("reasoning",)}
+        sanitized_kwargs = {k: v for k, v in kwargs.items() if k not in LOCAL_UNSUPPORTED_KWARGS}
 
         payload = {
             "model": model,
@@ -224,7 +225,7 @@ class OllamaClient:
         Yields:
             Text chunks as they arrive
         """
-        sanitized_kwargs = {k: v for k, v in kwargs.items() if k not in ("reasoning",)}
+        sanitized_kwargs = {k: v for k, v in kwargs.items() if k not in LOCAL_UNSUPPORTED_KWARGS}
 
         payload = {
             "model": model,
@@ -290,7 +291,7 @@ class OllamaClient:
         Same endpoint and error mapping as :meth:`stream_complete`; argument
         fragments are joined by index as they arrive.
         """
-        sanitized_kwargs = {k: v for k, v in kwargs.items() if k not in ("reasoning",)}
+        sanitized_kwargs = {k: v for k, v in kwargs.items() if k not in LOCAL_UNSUPPORTED_KWARGS}
 
         payload = {
             "model": model,

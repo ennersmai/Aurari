@@ -87,6 +87,44 @@ def render_index(stubs: list[SkillStub]) -> str:
     return "\n".join(f"{s.name}: {s.one_line}" for s in stubs)
 
 
+async def _live_rows(
+    store: SkillStore, *, with_embedding: bool
+) -> tuple[list[dict], dict[str, dict[int, SkillVersion]]]:
+    """Non-retired doc rows and the live (approved, not rejected) versions by doc id."""
+    where = "state != 'retired'" + (" AND when_embedding != NONE" if with_embedding else "")
+    doc_rows = extract_rows(await store.db.query(f"SELECT * FROM skill_doc WHERE {where}"))
+    version_rows = extract_rows(
+        await store.db.query(
+            "SELECT * FROM skill_version WHERE approved_at != NONE AND rejected = false"
+        )
+    )
+    live: dict[str, dict[int, SkillVersion]] = {}
+    for row in version_rows:
+        v = _to_version(row)
+        live.setdefault(v.skill, {})[v.version] = v
+    return doc_rows, live
+
+
+async def live_stubs(
+    store: SkillStore | None = None, tool_allowed: Callable[[str], bool] | None = None
+) -> list[SkillStub]:
+    """Every live skill as a stub, by name, without an embedding (find_capability, P2-19).
+
+    The same live rule and tool filter as the index: a skill whose active version
+    needs a disallowed tool is left out.
+    """
+    store = store or SkillStore()
+    doc_rows, live = await _live_rows(store, with_embedding=False)
+    cands = []
+    for row in doc_rows:
+        doc = _to_doc(row)
+        versions = live.get(doc.id)
+        if versions:
+            cands.append(SkillCandidate(doc, 0.0, versions))
+    cands.sort(key=lambda c: c.doc.name)
+    return [s for s in (_stub(c, tool_allowed) for c in cands) if s is not None]
+
+
 async def candidates(
     request_embedding: list[float], store: SkillStore | None = None
 ) -> list[SkillCandidate]:
@@ -100,20 +138,7 @@ async def candidates(
     qn = float(np.linalg.norm(query))
     if qn == 0.0:
         return []
-    doc_rows = extract_rows(
-        await store.db.query(
-            "SELECT * FROM skill_doc WHERE state != 'retired' AND when_embedding != NONE"
-        )
-    )
-    version_rows = extract_rows(
-        await store.db.query(
-            "SELECT * FROM skill_version WHERE approved_at != NONE AND rejected = false"
-        )
-    )
-    live: dict[str, dict[int, SkillVersion]] = {}
-    for row in version_rows:
-        v = _to_version(row)
-        live.setdefault(v.skill, {})[v.version] = v
+    doc_rows, live = await _live_rows(store, with_embedding=True)
     out: list[SkillCandidate] = []
     for row in doc_rows:
         emb = row.get("when_embedding")
@@ -192,25 +217,30 @@ def build_stubs(
     for cand in cands:
         if len(stubs) >= settings.skill_index_max:
             break
-        active = (
-            cand.versions.get(cand.doc.active_version)
-            if cand.doc.active_version is not None
-            else None
-        )
-        if active is None:
-            continue
-        if tool_allowed is not None and not all(tool_allowed(t) for t in active.tools):
-            continue
-        stubs.append(
-            SkillStub(
-                name=cand.doc.name,
-                one_line=_one_line(cand.doc.when_to_use),
-                tags=list(cand.doc.tags),
-                version=active.version,
-                mastery=mastery(active.attempts, active.successes)[1],
-            )
-        )
+        stub = _stub(cand, tool_allowed)
+        if stub is not None:
+            stubs.append(stub)
     return stubs
+
+
+def _stub(cand: SkillCandidate, tool_allowed: Callable[[str], bool] | None) -> SkillStub | None:
+    """The stub of a candidate's active version; None when it has none or needs a disallowed tool."""
+    active = (
+        cand.versions.get(cand.doc.active_version)
+        if cand.doc.active_version is not None
+        else None
+    )
+    if active is None:
+        return None
+    if tool_allowed is not None and not all(tool_allowed(t) for t in active.tools):
+        return None
+    return SkillStub(
+        name=cand.doc.name,
+        one_line=_one_line(cand.doc.when_to_use),
+        tags=list(cand.doc.tags),
+        version=active.version,
+        mastery=mastery(active.attempts, active.successes)[1],
+    )
 
 
 async def _request_embedding(

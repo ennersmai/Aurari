@@ -137,6 +137,11 @@ class TurnTrace:
         self._step: SpanHandle | None = None
         self.prompt_blocks: dict[str, int] | None = None
         self._last_prompt: dict[str, int] | None = None
+        # P2-18: budget drops of the last L3 prompt and of the first one taken,
+        # and the usage of the last streamed model call (a stream returns none).
+        self._last_budget: dict[str, Any] | None = None
+        self.prompt_budget: dict[str, Any] | None = None
+        self._stream_usage: dict[str, Any] | None = None
         self.consult: list[dict[str, Any]] = []
         self.handed_off = False
         self.closed = False
@@ -217,6 +222,31 @@ class TurnTrace:
             self.prompt_blocks = dict(blocks)
         return blocks
 
+    def note_budget(self, report: dict[str, Any]) -> None:
+        self._last_budget = _clean(report)
+
+    def take_budget(self) -> dict[str, Any] | None:
+        """The budget report of the last L3 prompt; the first taken is the turn's."""
+        report, self._last_budget = self._last_budget, None
+        if report is not None and self.prompt_budget is None:
+            self.prompt_budget = dict(report)
+        return report
+
+    def note_stream_usage(self, usage: dict[str, Any]) -> None:
+        self._stream_usage = dict(usage)
+
+    def take_stream_usage(self) -> dict[str, Any] | None:
+        usage, self._stream_usage = self._stream_usage, None
+        return usage
+
+    def tokens_cached(self) -> int | None:
+        """Cached prompt tokens over all model-call spans; None when none was reported."""
+        found = [
+            s["attrs"]["tokens_cached"] for s in self.spans
+            if isinstance(s.get("attrs"), dict) and isinstance(s["attrs"].get("tokens_cached"), int)
+        ]
+        return sum(found) if found else None
+
     # -- consult and cost ----------------------------------------------------
 
     def capture_consult(self, records: list[dict[str, Any]]) -> None:
@@ -282,6 +312,8 @@ class TurnTrace:
             "consult": self.consult,
             "total_cost_usd": total,
             "cost_complete": complete,
+            "tokens_cached": self.tokens_cached(),
+            "prompt_budget": self.prompt_budget,
         }
         return self.record
 
@@ -369,6 +401,35 @@ def active() -> bool:
     return current() is not None
 
 
+def note_stub_upgrade(tool: str) -> None:
+    """P2-19: L3 called a stub; its schema was loaded and the round re-run."""
+    try:
+        trace = current()
+        if trace is not None:
+            trace.begin("stub_upgrade", "presence", tool=str(tool)).end()
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("turn trace stub_upgrade failed: %s", exc)
+
+
+def note_capability_miss(results: list[str]) -> None:
+    """P2-19: one find_capability call (a presence miss) and the names it returned.
+
+    Names only; the need text is a tool argument and is never recorded.
+    """
+    try:
+        trace = current()
+        if trace is not None:
+            names = [str(n) for n in results]
+            trace.begin(
+                "capability_miss", "presence",
+                chosen=names[0] if names else None,
+                results=",".join(names),
+                count=len(names),
+            ).end()
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("turn trace capability_miss failed: %s", exc)
+
+
 def note_prompt_blocks(blocks: dict[str, int]) -> None:
     """Called by the L3 prompt builder with token counts per block."""
     try:
@@ -388,6 +449,44 @@ def take_prompt_blocks(user_input: str | None = None, loop_input: str | None = N
         return None
 
 
+def note_prompt_budget(report: dict[str, Any]) -> None:
+    """Called by the L3 prompt builder with what the 7.1 budgets dropped (P2-18)."""
+    try:
+        trace = current()
+        if trace is not None:
+            trace.note_budget(report)
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("turn trace budget note failed: %s", exc)
+
+
+def take_prompt_budget() -> dict[str, Any] | None:
+    try:
+        trace = current()
+        return trace.take_budget() if trace is not None else None
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("turn trace budget take failed: %s", exc)
+        return None
+
+
+def note_stream_usage(usage: dict[str, Any]) -> None:
+    """Called by the provider with the usage of a finished stream (P2-18)."""
+    try:
+        trace = current()
+        if trace is not None:
+            trace.note_stream_usage(usage)
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("turn trace stream usage note failed: %s", exc)
+
+
+def take_stream_usage() -> dict[str, Any] | None:
+    try:
+        trace = current()
+        return trace.take_stream_usage() if trace is not None else None
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("turn trace stream usage take failed: %s", exc)
+        return None
+
+
 def llm_fields(
     usage: dict[str, Any] | None, tokens_in_est: int | None, tokens_out_est: int | None,
     cost: float | None = None,
@@ -398,12 +497,17 @@ def llm_fields(
     cost_usd = usage.get("cost_usd")
     if cost_usd is None and isinstance(cost, (int, float)) and cost > 0:
         cost_usd = float(cost)
-    return {
+    out = {
         "tokens_in": tin if tin is not None else tokens_in_est,
         "tokens_out": tout if tout is not None else tokens_out_est,
         "tokens_estimated": tin is None or tout is None,
         "cost_usd": cost_usd,
     }
+    # Cached prompt tokens (P2-18): only when the provider reported them.
+    for key in ("tokens_cached", "tokens_cache_write"):
+        if isinstance(usage.get(key), int):
+            out[key] = usage[key]
+    return out
 
 
 def capture_consult() -> None:
@@ -515,6 +619,7 @@ _ROW_DEFAULTS = {
     "requester_role": None, "route": None, "tier": None, "prompt_blocks": None,
     "prompt_tokens": None, "user_message_share": None, "spans": [], "spans_dropped": 0,
     "consult": [], "total_cost_usd": None, "cost_complete": None,
+    "tokens_cached": None, "prompt_budget": None,
 }
 _SPAN_DEFAULTS = {
     "parent": None, "duration_ms": None, "model": None, "tokens_in": None, "tokens_out": None,

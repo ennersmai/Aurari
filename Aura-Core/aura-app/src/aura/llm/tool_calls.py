@@ -53,11 +53,62 @@ def read_usage(data: Any) -> dict:
         v = usage.get(key)
         return cast(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 0 else None
 
-    return {
+    out = {
         "tokens_in": num("prompt_tokens", int),
         "tokens_out": num("completion_tokens", int),
         "cost_usd": num("cost", float),
     }
+    # Cached prompt tokens (P2-18), only when the provider reports them:
+    # OpenAI/OpenRouter ``prompt_tokens_details.cached_tokens`` (and
+    # ``cache_write_tokens``), Anthropic-style ``cache_read_input_tokens``.
+    details = usage.get("prompt_tokens_details")
+    details = details if isinstance(details, dict) else {}
+
+    def cnt(src: dict, key: str) -> int | None:
+        v = src.get(key)
+        return int(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 0 else None
+
+    cached = cnt(details, "cached_tokens")
+    if cached is None:
+        cached = cnt(usage, "cache_read_input_tokens")
+    if cached is not None:
+        out["tokens_cached"] = cached
+    written = cnt(details, "cache_write_tokens")
+    if written is None:
+        written = cnt(usage, "cache_creation_input_tokens")
+    if written is not None:
+        out["tokens_cache_write"] = written
+    return out
+
+
+# Request kwargs only OpenRouter understands; local providers strip them (P2-18).
+LOCAL_UNSUPPORTED_KWARGS = ("reasoning", "usage", "cache_prefix_chars")
+
+
+def apply_cache_control(messages: list[dict], model: str, prefix_chars: Any) -> list[dict]:
+    """OpenRouter prompt-cache hint for ``anthropic/*`` models (P2-18).
+
+    Splits the first system message at ``prefix_chars`` into two text parts and
+    marks the first (the stable prefix) ``cache_control: ephemeral``. Any other
+    model, or a missing or out-of-range prefix, returns ``messages`` unchanged
+    (OpenAI and others cache automatically; nothing is sent).
+    """
+    if (
+        not isinstance(prefix_chars, int) or isinstance(prefix_chars, bool) or prefix_chars <= 0
+        or not isinstance(model, str) or not model.startswith("anthropic/")
+        or not messages or not isinstance(messages[0], dict)
+        or messages[0].get("role") != "system"
+    ):
+        return messages
+    content = messages[0].get("content")
+    if not isinstance(content, str) or prefix_chars > len(content):
+        return messages
+    parts: list[dict] = [
+        {"type": "text", "text": content[:prefix_chars], "cache_control": {"type": "ephemeral"}},
+    ]
+    if content[prefix_chars:]:
+        parts.append({"type": "text", "text": content[prefix_chars:]})
+    return [{**messages[0], "content": parts}, *messages[1:]]
 
 
 def to_openai_tools(records: Iterable[Any]) -> list[dict]:

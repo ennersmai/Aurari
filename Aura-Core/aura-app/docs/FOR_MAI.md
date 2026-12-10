@@ -26,6 +26,8 @@ Read only "Decide" and "Check". Everything under "Reference" is background: deta
 - [ ] Emotion: how long moments colour her [minutes]; show mood in the app? [no]; temperament drift? [off].
 - [ ] Pinned facts on day one [none].
 
+- [ ] Your 3 to 5 always-offered tools `AURA_TOOL_ALWAYS_FULL` (P2-19) [none; ranking decides].
+
 **Work and safety**
 - [ ] Register workspaces for delegation `AURA_WORKSPACES` [none]. Aura's own repo too? [no].
 - [ ] Approval step for `execute_code`? [no, owner only].
@@ -152,3 +154,5 @@ Read only "Decide" and "Check". Everything under "Reference" is background: deta
 - **2026-12-10 FU-07/FU-08:** goal creation works on the real database again (it was failing on a `goal_id` field and on nested `emotional_alignment` keys; the latter field is now FLEXIBLE and is re-applied at startup). Goals v3 planning calls (Sage/Swift) now go through the autonomy gate, so `AURA_GOALS_V3_ENABLED` plans nothing until `AURA_AUTONOMY_ENABLED` is on at level 2 or more. Approval requests skip the daily message budget (`AURA_AUTONOMY_BUDGET_EXEMPT_KINDS`).
 
 - **2026-12-10 FU-03..06:** helper calls now record real OpenRouter cost; finding summaries count against the curiosity token budget; Council/Diverge/Crystallize skills are seeded at startup when their flags are on; Afterthought follow-ups appear live in the chat. Open: helper costs are not yet added to a turn's USD budget (needs a hook in the tool loop). P2-15 is split: the backend turn records run now, the inspector page waits for your /design approval.
+
+- **2026-12-10 P2-18/P2-19:** `AURA_PROMPT_CACHE_ORDER_ENABLED` (stable prompt first, Anthropic cache hints via OpenRouter, a 6,000-token prompt budget that trims oldest history, then lowest recall items, then extra tool stubs) and `AURA_TOOL_PRESENCE_ENABLED` (full / stub / absent tools per tier, `find_capability` to find absent ones, never a tool you could not use). Both off. Check cached tokens in `/inspector/turns` after a few turns with an Anthropic model.

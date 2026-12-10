@@ -82,6 +82,8 @@ class TurnContext:
     synthesis_context: SynthesisContext
     packet: ContextPacket | None = None
     offered_tools: list = field(default_factory=list)
+    # P2-19: full/stub/absent levels of the turn's tools; None with tool_presence_enabled off.
+    presence: Any = None
     speaker: str = ""
     venue: str = "app"
     session: Any = None  # SessionContext of the turn's session; None for main (G4-04a)
@@ -163,9 +165,16 @@ def _end_round_span(
     try:
         blocks = turn_trace.take_prompt_blocks(user_input, loop_input)
         tokens_in_est = sum(blocks.values()) if blocks else estimate_tokens(loop_input or "")
+        # P2-18: budget drops of this round's prompt; a stream's usage (cached tokens)
+        # comes through the trace because the stream returns none.
+        budget = turn_trace.take_prompt_budget() or {}
+        stream_usage = turn_trace.take_stream_usage()
+        if not isinstance(usage, dict):
+            usage = stream_usage
         span.end(
             prompt_blocks=blocks,
             native_calls=calls,
+            **budget,
             **turn_trace.llm_fields(
                 usage if isinstance(usage, dict) else None,
                 tokens_in_est,
@@ -723,6 +732,59 @@ Constraints:
             r.name for r in get_tool_registry().all()
             if not session.is_tool_allowed(r.name)[0]
         }
+
+    @staticmethod
+    def _presence_selection_args(tier_args: dict, profile: Any) -> dict:
+        """select_tools arguments under tool presence (P2-19): rank up to full + stub
+        tools; find_capability is placed by presence, never ranked."""
+        from aura.executor.tool_presence import FIND_CAPABILITY
+        from aura.tiers import active_profile
+
+        prof = profile or active_profile()
+        args = dict(tier_args)
+        args["top_k"] = prof.full_tools_max + prof.stub_tools_max
+        args["exclude"] = set(args.get("exclude", ())) | {FIND_CAPABILITY}
+        return args
+
+    def _apply_tool_presence(
+        self, ctx: "TurnContext", user_input: str, requester_role: str, profile: Any, tier_args: dict
+    ) -> int:
+        """Split the ranked tools into full, stub and absent (P2-19). No model call.
+        Returns the number of preconditions skipped for the time budget.
+
+        The pool is every registry tool the requester may use this turn: owner only,
+        online, and not excluded by the tier or the session (the same exclusions as
+        selection). ``ctx.offered_tools`` becomes the full list, which upgrades and
+        find_capability promotions extend in place.
+        """
+        from aura.executor.tool_presence import PreconditionContext, build_presence
+        from aura.tiers import active_profile
+
+        if requester_role != "owner":
+            ctx.presence = None
+            ctx.offered_tools = []
+            return 0
+        excluded = set(tier_args.get("exclude", ()))
+        pool = [
+            r for r in get_tool_registry().all()
+            if r.health.status != "offline" and r.name not in excluded
+        ]
+        prof = profile or active_profile()
+        presence, skipped = build_presence(
+            list(ctx.offered_tools or []),
+            pool,
+            prof,
+            PreconditionContext(
+                user_input=user_input,
+                requester_role=requester_role,
+                venue=ctx.venue,
+                session=ctx.session,
+                profile=prof,
+            ),
+        )
+        ctx.presence = presence
+        ctx.offered_tools = presence.full
+        return skipped
 
     async def _select_skills(
         self, ctx: "TurnContext", user_input: str, requester_role: str, profile: Any
@@ -1696,6 +1758,9 @@ Constraints:
                 recent_critique=ctx.recent_critique,
                 packet=ctx.packet,
                 offered_tools=None if final else ctx.offered_tools,
+                tool_stubs=(
+                    ctx.presence.stub_lines() if ctx.presence is not None and not final else None
+                ),
                 venue=ctx.venue,
                 prompt_notes=ctx.prompt_notes,
                 skill_index=ctx.skill_index,
@@ -1776,6 +1841,7 @@ Constraints:
             turn_budget_usd=ctx.tier_profile.turn_budget_usd if ctx.tier_profile else None,
             generate_final=_final,
             allow_task_graph=bool(ctx.tier_profile and ctx.tier_profile.allow_task_graph),
+            **({"presence": ctx.presence} if ctx.presence is not None else {}),
         ):
             if event.kind == "done":
                 response = event.text
@@ -1857,6 +1923,9 @@ Constraints:
                 recent_critique=ctx.recent_critique,
                 packet=ctx.packet,
                 offered_tools=None if final else ctx.offered_tools,
+                tool_stubs=(
+                    ctx.presence.stub_lines() if ctx.presence is not None and not final else None
+                ),
                 venue=ctx.venue,
                 prompt_notes=ctx.prompt_notes,
                 skill_index=ctx.skill_index,
@@ -1922,6 +1991,7 @@ Constraints:
             turn_budget_seconds=ctx.tier_profile.turn_budget_seconds if ctx.tier_profile else None,
             turn_budget_usd=ctx.tier_profile.turn_budget_usd if ctx.tier_profile else None,
             allow_task_graph=bool(ctx.tier_profile and ctx.tier_profile.allow_task_graph),
+            **({"presence": ctx.presence} if ctx.presence is not None else {}),
         ):
             if event.kind == "done" and event.stats is not None:
                 self._publish_trace("L3", "tool_loop_done", event.stats)
@@ -2178,6 +2248,10 @@ Constraints:
             session_excluded = self._session_excluded_tools(ctx.session)
             if session_excluded:
                 tier_args["exclude"] = set(tier_args.get("exclude", ())) | session_excluded
+            pool_args = tier_args
+            if settings.tool_presence_enabled:
+                # P2-19: rank enough tools for the full and stub levels.
+                tier_args = self._presence_selection_args(tier_args, profile)
             ctx.offered_tools = await get_tool_registry().select_tools(
                 user_input, requester_role=requester_role, **tier_args
             )
@@ -2189,10 +2263,18 @@ Constraints:
                     ctx.offered_tools = tools
                 else:
                     ctx.prompt_notes.append(TASK_UNAVAILABLE_NOTE)
+            if settings.tool_presence_enabled:
+                skipped = self._apply_tool_presence(ctx, user_input, requester_role, profile, pool_args)
+                if skipped:
+                    sel_span.set(preconditions_skipped=skipped)
         except Exception as e:
             self.logger.warning(f"Tool selection failed (non-critical): {e}")
             ctx.offered_tools = []
-        sel_span.end(offered=len(ctx.offered_tools or []))
+            ctx.presence = None
+        sel_span.end(
+            offered=len(ctx.offered_tools or []),
+            **({"stubs": len(ctx.presence.stubs)} if ctx.presence is not None else {}),
+        )
 
         # Stage 6.6: skill index and the chosen skill's body (G5-05). No model call.
         with turn_trace.span("skills"):

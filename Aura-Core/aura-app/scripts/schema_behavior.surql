@@ -182,5 +182,8 @@ DEFINE FIELD IF NOT EXISTS spans_dropped ON turn_trace TYPE option<int>;
 DEFINE FIELD IF NOT EXISTS consult ON turn_trace TYPE option<array<object>> FLEXIBLE;
 DEFINE FIELD IF NOT EXISTS total_cost_usd ON turn_trace TYPE option<float>;
 DEFINE FIELD IF NOT EXISTS cost_complete ON turn_trace TYPE option<bool>;
+-- P2-18: cached prompt tokens over the turn's model calls; what the 7.1 budgets dropped.
+DEFINE FIELD IF NOT EXISTS tokens_cached ON turn_trace TYPE option<int>;
+DEFINE FIELD IF NOT EXISTS prompt_budget ON turn_trace TYPE option<object> FLEXIBLE;
 DEFINE INDEX IF NOT EXISTS turn_trace_started ON turn_trace FIELDS started_at;
 DEFINE INDEX IF NOT EXISTS turn_trace_turn_id ON turn_trace FIELDS turn_id UNIQUE;

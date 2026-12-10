@@ -1,5 +1,6 @@
 """Three-layer LLM architecture (Cognitive PRD Section 4)."""
 
+import copy
 import json
 import logging
 import re
@@ -10,6 +11,7 @@ from aura.config import settings
 from aura.engines.recall.engine import get_recall_engine
 from aura.engines.recall.models import ContextPacket, RecallRequest
 from aura.engines.recall.render import render_insights
+from aura.llm import prompt_cache
 from aura.llm.provider import OpenRouterClient
 from aura.llm.tool_calls import ModelTurn, to_openai_tools
 from aura.llm.unified_provider import UnifiedLLMClient
@@ -83,6 +85,7 @@ class SynthesisContext:
         skill_index: str | None = None,
         skill_body: str | None = None,
         skill_name: str | None = None,
+        tool_stubs: list[str] | None = None,
     ):
         """Initialize synthesis context."""
         self.user_input = user_input
@@ -105,6 +108,8 @@ class SynthesisContext:
         self.skill_index = skill_index
         self.skill_body = skill_body
         self.skill_name = skill_name
+        # P2-19: one line per stub tool (``name: what it does [note]``); None with presence off.
+        self.tool_stubs = tool_stubs
 
 
 L1_ROUTES = ("chat", "tool", "think", "task", "teach")
@@ -1302,6 +1307,8 @@ CRITICAL REQUIREMENTS:
             now = datetime.now(timezone.utc)
             time_str = now.strftime('%Y-%m-%d %H:%M:%S UTC')
         
+        if settings.prompt_cache_order_enabled:
+            return self._cache_ordered_prompt(context, self._clock_time_str(), relevant_memories)[0]
         return self._build_l3_system_prompt(context, time_str, relevant_memories)
     
     def _build_l3_system_prompt(self, context: SynthesisContext, time_str: str, relevant_memories: list = None, include_tools: bool = True, marks: list | None = None) -> str:
@@ -1559,6 +1566,18 @@ The marker MUST use the EXACT goal_id from the suggestions above.
         if marks is not None:
             marks.append(("tools", len(prompt)))
 
+        # 6.4.1. Stub tools (P2-19): one line each, callable by name; their schema
+        # loads when called. Rendered in native and text mode alike.
+        if getattr(context, "tool_stubs", None):
+            prompt += (
+                "<tool_stubs>\nMore tools, one line each. To use one, output "
+                '{"tool": "<name>", "arguments": {}} and its full schema is loaded for you. '
+                "If no tool here or above fits, call find_capability.\n"
+            )
+            prompt += "\n".join(context.tool_stubs) + "\n</tool_stubs>\n"
+        if marks is not None:
+            marks.append(("tool_stubs", len(prompt)))
+
         # 6.5. Final Agent Instruction (Non-Negotiable Tool Calls)
         prompt += """<AGENT_ACTION_RULE>
 CRITICAL OVERRULE: If answering needs information or an action that one of the available tools provides, you MUST NOT use internal knowledge.
@@ -1587,6 +1606,153 @@ DO NOT provide a conversational response when a tool call is required. ONLY outp
             marks.append(("rules", len(prompt)))
         
         return prompt
+
+    # -- P2-18: cache order, cache hints, plan 7.1 budgets ----------------------
+
+    def _cache_ordered_prompt(
+        self, context: SynthesisContext, time_str: str, relevant_memories: Any = None,
+        include_tools: bool = True, marks: list | None = None,
+    ) -> tuple[str, int]:
+        """The L3 system prompt in cache order and its stable-prefix length.
+
+        The legacy builder renders every section (with an empty time); the
+        sections are then joined stable first (see :mod:`aura.llm.prompt_cache`).
+        """
+        legacy_marks: list = []
+        legacy = self._build_l3_system_prompt(
+            context, "", relevant_memories, include_tools=include_tools, marks=legacy_marks,
+        )
+        return prompt_cache.reorder(legacy, legacy_marks, time_str, out_marks=marks)
+
+    @staticmethod
+    def _clock_time_str() -> str:
+        """The current time for the volatile part of the prompt (from the app clock)."""
+        now = get_clock().now()
+        try:
+            from zoneinfo import ZoneInfo
+
+            return now.astimezone(ZoneInfo(settings.app_timezone)).strftime("%Y-%m-%d %H:%M:%S %Z")
+        except Exception:
+            return now.strftime("%Y-%m-%d %H:%M:%S UTC")
+
+    def _is_openrouter_target(self, model: str) -> bool:
+        """Does an L3 call with ``model`` go to OpenRouter (never a local provider)?"""
+        if isinstance(self.client, OpenRouterClient):
+            return True
+        return isinstance(self.client, UnifiedLLMClient) and not str(model).startswith("local/")
+
+    def _cache_kwargs(self, model: str, stable_chars: int) -> dict:
+        """Provider hints for an OpenRouter call: usage (cached tokens) and, for
+        ``anthropic/*`` models, the stable-prefix length the client turns into
+        ``cache_control``. Empty for every other client (local providers get nothing)."""
+        if not self._is_openrouter_target(model):
+            return {}
+        out: dict = {"usage": {"include": True}}
+        if str(model).startswith("anthropic/") and stable_chars > 0:
+            out["cache_prefix_chars"] = stable_chars
+        return out
+
+    def _compose_l3_cached(
+        self,
+        context: SynthesisContext,
+        memory_xml: str,
+        native_tools: bool,
+        tools: list | None,
+        history: list[dict],
+    ) -> tuple[list[dict], int]:
+        """L3 messages in cache order within the plan 7.1 budgets (P2-18).
+
+        Over ``prompt_budget_total_tokens``, drops in this order: the oldest
+        history messages (never below ``prompt_budget_history_floor_messages``),
+        the lowest-ranked recall items of the memories block, then stub tools
+        beyond the profile's ``stub_tools_max``. Stubs beyond that limit also go
+        while tool definitions exceed ``prompt_budget_tools_tokens``. What was
+        dropped is recorded on the turn trace. Returns ``(messages, stable_chars)``.
+        """
+        ctx = copy.copy(context)
+        time_str = self._clock_time_str()
+        memories = memory_xml or ""
+        include_tools = not native_tools
+        native_list = tools if native_tools else None
+        stub_limit: int | None = None
+        if settings.tier_profiles_enabled:
+            from aura.tiers import active_profile
+
+            stub_limit = active_profile().stub_tools_max
+        native_tokens = (
+            estimate_tokens(json.dumps(to_openai_tools(native_list), separators=(",", ":")))
+            if native_list else 0
+        )
+        user_tokens = estimate_tokens(context.user_input or "")
+        dropped = {"history": 0, "recall": 0, "stubs": 0}
+
+        def build() -> tuple[str, int, list]:
+            marks: list = []
+            text, stable = self._cache_ordered_prompt(
+                ctx, time_str, memories or None, include_tools=include_tools, marks=marks,
+            )
+            return text, stable, marks
+
+        def tools_tokens(text: str, marks: list) -> int:
+            total, last = native_tokens, 0
+            for name, end in marks:
+                if name in ("tools", "tool_stubs"):
+                    total += estimate_tokens(text[last:end])
+                last = end
+            return total
+
+        def drop_stub() -> bool:
+            stubs = list(getattr(ctx, "tool_stubs", None) or [])
+            if not prompt_cache.stubs_over_limit(stubs, stub_limit):
+                return False
+            ctx.tool_stubs = stubs[:-1] or None
+            dropped["stubs"] += 1
+            return True
+
+        system_prompt, stable_chars, marks = build()
+        kept = self._truncate_history_to_context(history, system_prompt)
+        floor = settings.prompt_budget_history_floor_messages
+
+        def total_tokens() -> int:
+            hist = sum(
+                estimate_tokens(m.get("content") or "") for m in kept
+                if isinstance(m, dict) and isinstance(m.get("content"), str)
+            )
+            return estimate_tokens(system_prompt) + native_tokens + hist + user_tokens
+
+        budget = settings.prompt_budget_total_tokens
+        while total_tokens() > budget:
+            if len(kept) > floor:
+                kept = kept[1:]
+                dropped["history"] += 1
+                continue
+            if prompt_cache.count_items(memories):
+                memories, _ = prompt_cache.drop_last_item(memories)
+                dropped["recall"] += 1
+            elif not drop_stub():
+                break
+            system_prompt, stable_chars, marks = build()
+        while tools_tokens(system_prompt, marks) > settings.prompt_budget_tools_tokens and drop_stub():
+            system_prompt, stable_chars, marks = build()
+
+        messages = [{"role": "system", "content": system_prompt}, *kept,
+                    {"role": "user", "content": context.user_input}]
+        if turn_trace.active():
+            _note_prompt_blocks(system_prompt, marks, kept, context.user_input, native_list)
+            stable_tokens = estimate_tokens(system_prompt[:stable_chars])
+            total = total_tokens()
+            turn_trace.note_prompt_budget({
+                "stable_prefix_tokens": stable_tokens,
+                "stable_prefix_hash": prompt_cache.prefix_hash(system_prompt, stable_chars),
+                "stable_over_budget": stable_tokens > settings.prompt_budget_stable_tokens,
+                "tools_tokens": tools_tokens(system_prompt, marks),
+                "total_tokens": total,
+                "over_budget": total > budget,
+                "dropped_history": dropped["history"],
+                "dropped_recall": dropped["recall"],
+                "dropped_stubs": dropped["stubs"],
+            })
+        return messages, stable_chars
 
     async def l3_synthesis(
         self,
@@ -1652,32 +1818,43 @@ DO NOT provide a conversational response when a tool call is required. ONLY outp
         
         # Use Helper to build XML-structured prompt
         # Pass the pre-formatted XML block (string) — not a list of Memory objects
-        prompt_marks: list | None = [] if turn_trace.active() else None
-        system_prompt = self._build_l3_system_prompt(context, time_str, memory_xml or None, include_tools=not native_tools, marks=prompt_marks)
+        # P2-18: cache order, cache hints and the 7.1 budgets (flag off: today's prompt).
+        cache_kwargs: dict = {}
+        if settings.prompt_cache_order_enabled:
+            messages, stable_chars = self._compose_l3_cached(
+                context, memory_xml, native_tools, tools,
+                self._prune_conversation_history(
+                    context.conversation_history, max_messages=max_history_messages,
+                ),
+            )
+            cache_kwargs = self._cache_kwargs(settings.active_l3_model, stable_chars)
+        else:
+            prompt_marks: list | None = [] if turn_trace.active() else None
+            system_prompt = self._build_l3_system_prompt(context, time_str, memory_xml or None, include_tools=not native_tools, marks=prompt_marks)
         
-        # Log insight count and a preview of the prompt for debugging
-        insight_count = len(context.learning_context.insights) if context.learning_context and context.learning_context.insights else 0
-        logger.info(f"🧠 L3 System Prompt built: {insight_count} insights included.")
-        if insight_count > 0:
-            logger.debug(f"🔍 Insights: {[i.content for i in context.learning_context.insights]}")
+            # Log insight count and a preview of the prompt for debugging
+            insight_count = len(context.learning_context.insights) if context.learning_context and context.learning_context.insights else 0
+            logger.info(f"🧠 L3 System Prompt built: {insight_count} insights included.")
+            if insight_count > 0:
+                logger.debug(f"🔍 Insights: {[i.content for i in context.learning_context.insights]}")
 
-        # Build message history
-        messages = [{"role": "system", "content": system_prompt}]
+            # Build message history
+            messages = [{"role": "system", "content": system_prompt}]
 
-        # Apply both turn-count pruning (existing) and token-budget truncation (cockpit safeguard)
-        pruned_history = self._prune_conversation_history(
-            context.conversation_history,
-            max_messages=max_history_messages,
-        )
-        # _truncate_history_to_context enforces inference_context_length (3090 VRAM safeguard)
-        context_trimmed = self._truncate_history_to_context(pruned_history, system_prompt)
-        messages.extend(context_trimmed)
+            # Apply both turn-count pruning (existing) and token-budget truncation (cockpit safeguard)
+            pruned_history = self._prune_conversation_history(
+                context.conversation_history,
+                max_messages=max_history_messages,
+            )
+            # _truncate_history_to_context enforces inference_context_length (3090 VRAM safeguard)
+            context_trimmed = self._truncate_history_to_context(pruned_history, system_prompt)
+            messages.extend(context_trimmed)
 
-        # Add current input
-        messages.append({"role": "user", "content": context.user_input})
-        if prompt_marks is not None:
-            _note_prompt_blocks(system_prompt, prompt_marks, context_trimmed, context.user_input,
-                                tools if native_tools else None)
+            # Add current input
+            messages.append({"role": "user", "content": context.user_input})
+            if prompt_marks is not None:
+                _note_prompt_blocks(system_prompt, prompt_marks, context_trimmed, context.user_input,
+                                    tools if native_tools else None)
 
         # Configure Reasoning for OpenRouter
         reasoning_config = None
@@ -1703,6 +1880,7 @@ DO NOT provide a conversational response when a tool call is required. ONLY outp
                         max_tokens=settings.inference_max_tokens,
                         reasoning=reasoning_config,
                         **(self._get_sglang_extra_params("l3") or self._get_cloud_sampling_extras()),
+                        **cache_kwargs,
                     )
                 except Exception as e:
                     logger.warning(
@@ -1719,6 +1897,7 @@ DO NOT provide a conversational response when a tool call is required. ONLY outp
                 max_tokens=settings.inference_max_tokens,
                 reasoning=reasoning_config,
                 **(self._get_sglang_extra_params("l3") or self._get_cloud_sampling_extras()),
+                **cache_kwargs,
             )
             return response
 
@@ -1913,19 +2092,27 @@ If you include any text before or after the JSON, the system will fail."""
             time_str = now.strftime('%Y-%m-%d %H:%M:%S UTC')
 
         # Full rich context (same as standard L3)
-        prompt_marks: list | None = [] if turn_trace.active() else None
-        system_prompt = self._build_l3_system_prompt(context, time_str, memory_xml or None, include_tools=not native_tools, marks=prompt_marks)
+        # P2-18: cache order, cache hints and the 7.1 budgets (flag off: today's prompt).
+        cache_kwargs: dict = {}
+        if settings.prompt_cache_order_enabled:
+            messages, stable_chars = self._compose_l3_cached(
+                context, memory_xml, native_tools, tools, context.conversation_history[-10:],
+            )
+            cache_kwargs = self._cache_kwargs(settings.active_l3_model, stable_chars)
+        else:
+            prompt_marks: list | None = [] if turn_trace.active() else None
+            system_prompt = self._build_l3_system_prompt(context, time_str, memory_xml or None, include_tools=not native_tools, marks=prompt_marks)
 
-        messages = [{"role": "system", "content": system_prompt}]
-        # Apply context length truncation (3090 VRAM safeguard — inference cockpit slider)
-        context_trimmed = self._truncate_history_to_context(
-            context.conversation_history[-10:], system_prompt
-        )
-        messages.extend(context_trimmed)
-        messages.append({"role": "user", "content": context.user_input})
-        if prompt_marks is not None:
-            _note_prompt_blocks(system_prompt, prompt_marks, context_trimmed, context.user_input,
-                                tools if native_tools else None)
+            messages = [{"role": "system", "content": system_prompt}]
+            # Apply context length truncation (3090 VRAM safeguard — inference cockpit slider)
+            context_trimmed = self._truncate_history_to_context(
+                context.conversation_history[-10:], system_prompt
+            )
+            messages.extend(context_trimmed)
+            messages.append({"role": "user", "content": context.user_input})
+            if prompt_marks is not None:
+                _note_prompt_blocks(system_prompt, prompt_marks, context_trimmed, context.user_input,
+                                    tools if native_tools else None)
 
         # Configure Reasoning for OpenRouter
         reasoning_config = {"effort": "high"} if reasoning_enabled else {"effort": "none"}
@@ -1948,6 +2135,7 @@ If you include any text before or after the JSON, the system will fail."""
                     max_tokens=settings.inference_max_tokens,
                     reasoning=reasoning_config,
                     **(self._get_sglang_extra_params("l3") or self._get_cloud_sampling_extras()),
+                    **cache_kwargs,
                 ):
                     if kind == "text":
                         streamed_text = True
@@ -1978,6 +2166,7 @@ If you include any text before or after the JSON, the system will fail."""
                 max_tokens=settings.inference_max_tokens,
                 reasoning=reasoning_config,
                 **(self._get_sglang_extra_params("l3") or self._get_cloud_sampling_extras()),
+                **cache_kwargs,
             ):
                 yield chunk
 

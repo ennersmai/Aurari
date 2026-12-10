@@ -24,6 +24,7 @@ from aura.config import settings
 from aura.llm.provider import OpenRouterClient
 from aura.llm.ollama_provider import OllamaClient
 from aura.llm.tool_calls import (
+    LOCAL_UNSUPPORTED_KWARGS,
     ModelTurn,
     StreamToolCallAccumulator,
     parse_openai_tool_calls,
@@ -80,7 +81,7 @@ class LocalInferenceClient:
         client = await self._get_client()
 
         # Strip unsupported parameters for vanilla OpenAI-compatible endpoints
-        sanitized = {k: v for k, v in kwargs.items() if k not in ("reasoning", "usage")}
+        sanitized = {k: v for k, v in kwargs.items() if k not in LOCAL_UNSUPPORTED_KWARGS}
 
         payload: dict[str, Any] = {
             "model": model,
@@ -139,7 +140,7 @@ class LocalInferenceClient:
         """
         client = await self._get_client()
 
-        sanitized = {k: v for k, v in kwargs.items() if k not in ("reasoning",)}
+        sanitized = {k: v for k, v in kwargs.items() if k not in LOCAL_UNSUPPORTED_KWARGS}
 
         payload: dict[str, Any] = {
             "model": model,
@@ -189,7 +190,7 @@ class LocalInferenceClient:
         """
         client = await self._get_client()
 
-        sanitized = {k: v for k, v in kwargs.items() if k not in ("reasoning",)}
+        sanitized = {k: v for k, v in kwargs.items() if k not in LOCAL_UNSUPPORTED_KWARGS}
 
         payload: dict[str, Any] = {
             "model": model,
@@ -245,7 +246,7 @@ class LocalInferenceClient:
         """
         client = await self._get_client()
 
-        sanitized = {k: v for k, v in kwargs.items() if k not in ("reasoning",)}
+        sanitized = {k: v for k, v in kwargs.items() if k not in LOCAL_UNSUPPORTED_KWARGS}
 
         payload: dict[str, Any] = {
             "model": model,

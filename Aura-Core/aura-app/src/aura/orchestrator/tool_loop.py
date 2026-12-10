@@ -128,6 +128,28 @@ def _executor_kwargs(session: Any, conversation_id: str | None) -> dict:
     return kwargs
 
 
+def _stub_upgrade(presence: Any, calls: list[dict]) -> bool:
+    """P2-19: L3 called stubs. Load their schemas (full from now on) and say to re-run
+    the round without executing its calls. At most once per tool per turn."""
+    if presence is None:
+        return False
+    names = presence.upgrades_needed(calls)
+    return bool(names and presence.upgrade(names))
+
+
+async def _execute(tool_executor: Any, calls: list[dict], presence: Any, **kwargs: Any) -> str:
+    """Run the calls with the turn's presence current, so find_capability can promote."""
+    if presence is None:
+        return await tool_executor.execute_and_feedback(calls, **kwargs)
+    from aura.executor import tool_presence
+
+    token = tool_presence.activate(presence)
+    try:
+        return await tool_executor.execute_and_feedback(calls, **kwargs)
+    finally:
+        tool_presence.deactivate(token)
+
+
 async def _run_budgeted(
     *,
     user_input: str,
@@ -145,6 +167,7 @@ async def _run_budgeted(
     budget_usd: float,
     allow_task_graph: bool,
     monotonic: Callable[[], float],
+    presence: Any = None,
 ) -> AsyncIterator[LoopEvent]:
     """Tool loop ended by budgets and lack of progress, not a round count (P2-41)."""
     global _cost_unreported_logged
@@ -214,9 +237,12 @@ async def _run_budgeted(
         if not calls:
             final_text = strip_tool_calls(round_text)
             break
+        if _stub_upgrade(presence, calls):
+            continue
 
-        results = await tool_executor.execute_and_feedback(
-            calls, requester_role=requester_role, venue=venue, **_executor_kwargs(session, conversation_id)
+        results = await _execute(
+            tool_executor, calls, presence,
+            requester_role=requester_role, venue=venue, **_executor_kwargs(session, conversation_id)
         )
         if not results:
             final_text = strip_tool_calls(round_text)
@@ -304,6 +330,7 @@ async def run_tool_loop(
     generate_final: "RoundFn | None" = None,
     allow_task_graph: bool = False,
     monotonic: Callable[[], float] = time.monotonic,
+    presence: Any = None,
 ) -> AsyncIterator[LoopEvent]:
     """
     Run the single tool loop.
@@ -327,6 +354,10 @@ async def run_tool_loop(
             stops the loop. None reuses ``generate_round`` (its tool calls are ignored).
         allow_task_graph: Titan only; adds the plan_task sentence to the 80% note.
         monotonic: Clock for the time budget (injectable for tests).
+        presence: The turn's :class:`~aura.executor.tool_presence.ToolPresence`
+            (P2-19, ``tool_presence_enabled``). When L3 calls a stub, the stub is
+            made full and the round re-runs without executing its calls (once per
+            tool per turn). None (the default) changes nothing.
 
     With ``tool_loop_budgets_enabled`` on, ``max_rounds`` is only the safety breaker
     (default ``settings.tool_loop_safety_rounds``); the turn ends on a budget, the
@@ -355,6 +386,7 @@ async def run_tool_loop(
                         else settings.tool_loop_default_budget_usd),
             allow_task_graph=allow_task_graph,
             monotonic=monotonic,
+            presence=presence,
         ):
             yield ev
         return
@@ -393,9 +425,12 @@ async def run_tool_loop(
         if not calls:
             final_text = strip_tool_calls(round_text)
             break
+        if _stub_upgrade(presence, calls):
+            continue
 
-        results = await tool_executor.execute_and_feedback(
-            calls, requester_role=requester_role, venue=venue, **_executor_kwargs(session, conversation_id)
+        results = await _execute(
+            tool_executor, calls, presence,
+            requester_role=requester_role, venue=venue, **_executor_kwargs(session, conversation_id)
         )
         if not results:
             final_text = strip_tool_calls(round_text)

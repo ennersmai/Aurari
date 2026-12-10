@@ -21,6 +21,38 @@ from aura.tiers import TIER_UNAVAILABLE_ERROR, active_profile, tool_allowed
 
 logger = logging.getLogger(__name__)
 
+ROLE_REFUSAL = "Tool use is not available to this user."
+
+
+def role_refusal(requester_role: str) -> str | None:
+    """The requester-role gate (W1-01, D9): only the owner may use tools."""
+    return None if requester_role == "owner" else ROLE_REFUSAL
+
+
+def scope_refusal(tool_name: str, session: Any = None) -> str | None:
+    """The tier gate (P2-03, D3), then the session scope gate (G4-04a).
+
+    None when the tool may run. The executor runs these after the role gate;
+    find_capability (P2-19) uses the same functions so it never returns a tool
+    the executor would refuse (D13).
+    """
+    if settings.tier_profiles_enabled and not tool_allowed(active_profile(), tool_name):
+        return f"Tool '{tool_name}' is {TIER_UNAVAILABLE_ERROR}."
+    if session is not None:
+        allowed, reason = session.is_tool_allowed(tool_name)
+        if not allowed:
+            return reason
+    return None
+
+
+def call_refusal(tool_name: str, *, requester_role: str, session: Any = None) -> str | None:
+    """Every gate of a chat tool call, in the executor's order: role, tier, session.
+
+    The venue is not a gate of its own: it reaches the tool as ``_venue`` and
+    only narrows what a tool returns (recall visibility).
+    """
+    return role_refusal(requester_role) or scope_refusal(tool_name, session)
+
 
 class ToolExecutor:
     """
@@ -213,11 +245,12 @@ class ToolExecutor:
         """
         # Requester-role gate (W1-01, agency S1). Only the owner may execute
         # tools. Refuse every other role before doing anything else.
-        if requester_role != "owner":
+        refusal = role_refusal(requester_role)
+        if refusal is not None:
             return {
                 "success": False,
                 "result": "",
-                "error": "Tool use is not available to this user.",
+                "error": refusal,
                 "tool_name": tool_call.get("tool", "unknown"),
             }
 
@@ -243,7 +276,8 @@ class ToolExecutor:
             arguments["_requester_role"] = requester_role
             # delegate_work reads the session scope here (G4-04a). Only that
             # tool gets it: other tools, MCP included, never see the object.
-            if session is not None and tool_name == "delegate_work":
+            # find_capability (P2-19) needs it to apply the session's allowlist.
+            if session is not None and tool_name in ("delegate_work", "find_capability"):
                 arguments["_session"] = session
             # plan_task reports into this conversation (P2-11); same reserved-key rule.
             # delegate_work links a passing task to the requesting turn (B1-03).
@@ -259,26 +293,16 @@ class ToolExecutor:
                 "tool_name": "unknown"
             }
 
-        # Tier gate (P2-03, D3). Runs after the role check, which stays first.
-        if settings.tier_profiles_enabled and not tool_allowed(active_profile(), tool_name):
+        # Tier gate (P2-03, D3), then the session scope gate (G4-04a). Runs after
+        # the role check, which stays first. None or the main session changes nothing.
+        refusal = scope_refusal(tool_name, session)
+        if refusal is not None:
             return {
                 "success": False,
                 "result": "",
-                "error": f"Tool '{tool_name}' is {TIER_UNAVAILABLE_ERROR}.",
+                "error": refusal,
                 "tool_name": tool_name,
             }
-
-        # Session scope gate (G4-04a). Last: role, then tier, then session.
-        # None or the main session (no allow/deny list) changes nothing.
-        if session is not None:
-            allowed, reason = session.is_tool_allowed(tool_name)
-            if not allowed:
-                return {
-                    "success": False,
-                    "result": "",
-                    "error": reason,
-                    "tool_name": tool_name,
-                }
 
         # Pursuit grant gate (B3-04). After role, tier and session; only for
         # autonomous calls. Fails closed: any error or unknown risk refuses.

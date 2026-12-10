@@ -11,6 +11,7 @@ from aura.llm.tool_calls import (
     ModelTurn,
     StreamToolCallAccumulator,
     UsageText,
+    apply_cache_control,
     parse_openai_tool_calls,
     read_usage,
 )
@@ -224,6 +225,10 @@ class OpenRouterClient:
             "Content-Type": "application/json",
         }
 
+        # P2-18: the stable-prefix length becomes a cache_control hint (anthropic/* only).
+        kwargs = dict(kwargs)
+        messages = apply_cache_control(messages, model, kwargs.pop("cache_prefix_chars", None))
+
         # OpenRouter specific: reasoning parameter can be passed directly in payload
         # (When using httpx directly, we don't need extra_body like the OpenAI client library)
         payload = {
@@ -377,6 +382,10 @@ class OpenRouterClient:
 
         with_tools = kwargs.get("tools") is not None
         accumulator = StreamToolCallAccumulator() if with_tools else None
+        # P2-18: the stable-prefix length becomes a cache_control hint (anthropic/* only).
+        kwargs = dict(kwargs)
+        messages = apply_cache_control(messages, model, kwargs.pop("cache_prefix_chars", None))
+        stream_usage: dict | None = None
 
         headers = {
             "Authorization": f"Bearer {self.api_key}",
@@ -413,6 +422,8 @@ class OpenRouterClient:
                         import json
 
                         data = json.loads(data_str)
+                        if isinstance(data, dict) and isinstance(data.get("usage"), dict):
+                            stream_usage = read_usage(data)
                         if "choices" in data and len(data["choices"]) > 0:
                             delta = data["choices"][0].get("delta", {})
                             content = delta.get("content", "")
@@ -429,6 +440,12 @@ class OpenRouterClient:
                                 accumulator.add(delta.get("tool_calls") or [])
                     except json.JSONDecodeError:
                         continue
+
+        if stream_usage is not None:
+            # A stream returns no usage to its caller; the turn trace takes it (P2-18).
+            from aura import turn_trace
+
+            turn_trace.note_stream_usage(stream_usage)
 
         if accumulator is not None:
             yield ("tool_calls", accumulator.calls())

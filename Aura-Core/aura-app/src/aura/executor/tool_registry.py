@@ -10,6 +10,7 @@ sanitised so no approval field can travel to a model or a tool call
 import importlib
 import logging
 import math
+import re
 import statistics
 from collections import deque
 from dataclasses import dataclass, field
@@ -65,6 +66,41 @@ class ToolRecord:
     stats: ToolStats = field(default_factory=ToolStats)
     source: str = ""  # module name, or the skill record id
     description_embedding: list[float] | None = None
+    # P2-19: the stub text (``name: one_line``). Builtins take it from BUILTIN_ONE_LINE;
+    # other records derive it from the description when not given.
+    one_line: str = ""
+    # P2-19: always offered at full presence (also settings.tool_always_full).
+    always_full: bool = False
+    # P2-19: optional check run in code before presence is decided:
+    # precondition(ctx) -> (ok, note). A failed one caps the tool at stub.
+    precondition: Callable[[Any], tuple[bool, str]] | None = None
+    tags: list[str] = field(default_factory=list)
+
+    def __post_init__(self) -> None:
+        if not self.one_line:
+            self.one_line = derive_one_line(self.description)
+        validate_one_line(self.name, self.one_line)
+        if not self.tags:
+            self.tags = [t for t in (self.risk, self.transport) if t]
+
+
+def derive_one_line(description: str) -> str:
+    """First sentence of ``description`` on one line, cut to the one-line limit."""
+    limit = settings.tool_one_line_max_chars
+    text = " ".join((description or "").split())
+    first = re.split(r"(?<=[.!?])\s", text, maxsplit=1)[0] if text else ""
+    if len(first) > limit:
+        first = first[: limit - 3].rstrip() + "..."
+    return first
+
+
+def validate_one_line(name: str, one_line: str) -> None:
+    """A one-liner is a single line of at most ``tool_one_line_max_chars`` characters."""
+    if "\n" in one_line or len(one_line) > settings.tool_one_line_max_chars:
+        raise ValueError(
+            f"one_line of tool {name!r} must be one line of at most "
+            f"{settings.tool_one_line_max_chars} characters"
+        )
 
 
 # Risk of the builtin tools, by name (card step 3).
@@ -98,9 +134,45 @@ BUILTIN_RISK: dict[str, Risk] = {
     "record_seed_ideas": "read",
     "diverge": "read",
     "record_final_ideas": "read",
+    "find_capability": "read",
 }
 
-BUILTIN_MODULES = ("chartjs", "code_executor", "consult", "council", "delegate", "diverge", "filesystem", "plan_task", "recall_tools", "record_final_ideas", "record_seed_ideas", "refine_goal", "request_pursuit", "terminal", "web_search")
+# P2-19: the one-line summary of every builtin tool (the stub text). Required for
+# every builtin, at most settings.tool_one_line_max_chars characters (tested).
+BUILTIN_ONE_LINE: dict[str, str] = {
+    "read_file": "read the full contents of a text file",
+    "list_directory": "list the files and folders in a directory, with types and sizes",
+    "directory_tree": "show a directory as a tree of folders and files",
+    "search_files": "find files by glob pattern, e.g. '**/*.md'",
+    "get_file_info": "show size, modified time and type of a file or directory",
+    "workspace_info": "show Aura's workspace directory, where code projects live",
+    "web_search": "search the live internet for current news, facts and documentation",
+    "generate_chart": "draw a Chart.js chart (bar, line, pie, ...) in the chat",
+    "recall": "search memory for facts, with provenance and confidence",
+    "timeline": "list remembered conversations and facts in time order",
+    "evidence": "show the conversations a fact was learned from",
+    "what_changed": "show how facts about an entity changed over time",
+    "pin": "pin a fact so it is not forgotten",
+    "unpin": "unpin a fact",
+    "write_file": "write a file, creating or overwriting it",
+    "edit_file": "edit a file by replacing a specific string",
+    "create_directory": "create a directory, with any missing parents",
+    "delete_file": "delete a file or an empty directory",
+    "terminal": "run a shell command; changing commands need approval",
+    "execute_code": "run Python, Node.js or shell code in a sandbox and get its output",
+    "delegate_work": "hand a coding task to an OpenCode agent in the background",
+    "plan_task": "plan a larger multi-step job as a task graph (research, think, code)",
+    "request_pursuit": "ask the owner for permission to work on one of your goals on your own",
+    "refine_goal": "fill checklist fields of a goal (outcome, done criteria, owner, horizon)",
+    "consult": "ask a helper model (swift or sage) a question and get its answer as data",
+    "council": "ask three models from different families the same question in parallel",
+    "record_seed_ideas": "Diverge step 1: record your own obvious ideas before asking helpers",
+    "diverge": "Diverge step 2: get lens-based ideas from several helper models",
+    "record_final_ideas": "Diverge step 3: record the final ideas and the ideas they came from",
+    "find_capability": "find a tool or skill for a need that no offered tool covers",
+}
+
+BUILTIN_MODULES = ("chartjs", "code_executor", "consult", "council", "delegate", "diverge", "filesystem", "find_capability", "plan_task", "recall_tools", "record_final_ideas", "record_seed_ideas", "refine_goal", "request_pursuit", "terminal", "web_search")
 
 
 def _deep_copy(value: Any) -> Any:
@@ -188,6 +260,11 @@ def load_builtin_tools() -> list[ToolRecord]:
             if isinstance(tool_definition, dict):
                 definitions.append(tool_definition)
 
+        # P2-19: optional preconditions, by tool name: PRECONDITIONS = {name: callable}.
+        preconditions = getattr(module, "PRECONDITIONS", None)
+        if not isinstance(preconditions, dict):
+            preconditions = {}
+
         for definition in definitions:
             name = definition.get("name")
             if not name:
@@ -201,6 +278,10 @@ def load_builtin_tools() -> list[ToolRecord]:
                     risk=BUILTIN_RISK.get(name, "execute"),
                     source=module_name,
                     health=ToolHealth(status="online"),
+                    one_line=BUILTIN_ONE_LINE.get(name, ""),
+                    always_full=name in settings.tool_always_full,
+                    precondition=preconditions.get(name),
+                    tags=[module_name, BUILTIN_RISK.get(name, "execute")],
                 )
             )
     return records
@@ -297,6 +378,8 @@ class ToolRegistry:
             hidden.add("request_pursuit")
         if not settings.goals_v3_enabled:  # P2-32
             hidden.add("refine_goal")
+        if not settings.tool_presence_enabled:  # P2-19
+            hidden.add("find_capability")
         return sorted(
             (r for r in self._records.values() if r.name not in hidden),
             key=lambda r: r.name,
