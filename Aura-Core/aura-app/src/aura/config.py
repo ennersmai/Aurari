@@ -2034,6 +2034,13 @@ class Settings(BaseSettings):
 
     # P2-33: autonomy slider daily budgets (Phase 2 plan, Part 11), per local day in
     # app_timezone. A level's budget applies at that effective level only.
+    autonomy_budget_exempt_kinds: list[str] = Field(
+        default=["needs_decision"], validation_alias="AURA_AUTONOMY_BUDGET_EXEMPT_KINDS",
+        description=(
+            "FU-08: delivered kinds that still need their autonomy level but spend no daily "
+            "message budget, so an approval request is never held to the next day."
+        ),
+    )
     autonomy_budget_messages_level1: int = Field(
         default=3, ge=0, validation_alias="AURA_AUTONOMY_BUDGET_MESSAGES_LEVEL1",
         description="Self-started messages per day at autonomy level 1 (Attentive).",

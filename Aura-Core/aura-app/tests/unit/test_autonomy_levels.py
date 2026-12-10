@@ -172,9 +172,9 @@ async def test_spend_false_checks_without_spending(db, monkeypatch):
     monkeypatch.setattr(settings, "autonomy_budget_messages_level1", 1)
     await controls.set_level(1, db)
     for _ in range(3):
-        assert (await may_initiate("needs_decision", spend=False, db=db)).allowed
-    assert (await may_initiate("needs_decision", db=db)).allowed
-    d = await may_initiate("needs_decision", spend=False, db=db)
+        assert (await may_initiate("task_done", spend=False, db=db)).allowed
+    assert (await may_initiate("task_done", db=db)).allowed
+    d = await may_initiate("task_done", spend=False, db=db)
     assert not d.allowed and d.reason == "budget_exhausted:messages"
 
 
@@ -192,6 +192,91 @@ async def test_deliverer_holds_items_over_the_daily_message_budget(db, monkeypat
     assert refused and refused[-1]["why"] == "budget_exhausted:messages"
     get_clock().advance(86400)
     assert len(await delivery.get_deliverer().deliver_due()) == 1
+
+
+async def test_needs_decision_is_delivered_with_the_message_budget_exhausted(db, monkeypatch):
+    monkeypatch.setattr(settings, "quiet_hours_start", "00:00")
+    monkeypatch.setattr(settings, "quiet_hours_end", "00:00")
+    monkeypatch.setattr(settings, "autonomy_budget_messages_level1", 1)
+    await controls.set_level(1, db)
+    svc = agenda_mod.AgendaService(db)
+    await svc.create("task_done", "done 0", ["task:0"], 0.9)
+    assert len(await delivery.get_deliverer().deliver_due()) == 1  # budget now used up
+    await svc.create("task_done", "done 1", ["task:1"], 0.9)
+    await svc.create("needs_decision", "merge?", ["task:2"], 0.9)
+    delivered = await delivery.get_deliverer().deliver_due()
+    assert [i.kind for i in delivered] == ["needs_decision"]  # task_done is held
+    assert [i.state for i in await svc.list()].count("pending") == 1
+    assert (await controls.budget_state(db=db))["resources"]["messages"]["used"] == 1
+    await controls.set_level(0, db)  # the level is still needed
+    assert not (await may_initiate("needs_decision", db=db)).allowed
+
+
+async def test_budget_exempt_kinds_is_a_setting(db, monkeypatch):
+    monkeypatch.setattr(settings, "autonomy_budget_messages_level1", 1)
+    monkeypatch.setattr(settings, "autonomy_budget_exempt_kinds", ["task_done"])
+    await controls.set_level(1, db)
+    assert [(await may_initiate("task_done", db=db)).allowed for _ in range(3)] == [True] * 3
+    assert [(await may_initiate("needs_decision", db=db)).allowed for _ in range(2)] == [True, False]
+
+
+# -- FU-08: goal engine model calls pass the gate -------------------------------------------
+
+async def _sage_goal(db, engine):
+    from aura.models.goal import Goal
+
+    await db.query("CREATE goal:g1 CONTENT $d", {"d": {
+        "name": "n", "description": "d", "goal_type": "creative", "origin": "t",
+        "created": _NOON, "updated": _NOON}})
+    goal = Goal(goal_id="g1", name="n", description="d", goal_type="creative", origin="t",
+                created=_NOON, updated=_NOON, stage="forming", outcome="ship it",
+                done_criteria=["tests pass"], owner="aura", horizon="this week",
+                first_action="write the test")
+    engine.db = db
+    engine.active_goals = [goal]
+    return goal
+
+
+@pytest.fixture
+def sage_layers(monkeypatch):
+    from aura.tools import consult
+
+    class Layers:
+        def __init__(self):
+            self.calls = []
+
+        async def plain_call(self, model, system, user, max_tokens, temperature):
+            self.calls.append(model)
+            return '{"milestones": [{"name": "m", "evidence_spec": {"kind": "mai_confirms"}}]}'
+
+    fake = Layers()
+    monkeypatch.setattr(consult, "_get_layers", lambda: fake)
+    return fake
+
+
+async def test_sage_plan_spends_a_sage_call_unit(db, engine, sage_layers, monkeypatch):
+    monkeypatch.setattr(settings, "goals_v3_enabled", True)
+    await controls.set_level(2, db)
+    goal = await _sage_goal(db, engine)
+    await engine.v3_tick()
+    assert len(sage_layers.calls) == 1 and goal.stage == "active"
+    assert (await controls.budget_state(db=db))["resources"]["sage_calls"]["used"] == 1
+
+
+async def test_refused_gate_means_no_sage_call_and_a_trace_row(db, engine, sage_layers, monkeypatch):
+    monkeypatch.setattr(settings, "goals_v3_enabled", True)
+    await controls.set_level(1, db)  # sage_call needs level 2
+    goal = await _sage_goal(db, engine)
+    await engine.v3_tick()
+    assert sage_layers.calls == [] and goal.stage == "crystal" and not goal.milestones
+    rows = [t for t in await _traces(db, "initiate:sage_call") if not t["allowed"]]
+    assert len(rows) == 1 and rows[0]["refs"] == ["g1"]
+    await engine.v3_tick()  # inside the retry window: no new attempt, no new row
+    assert len(await _traces(db, "initiate:sage_call")) == 1
+    await controls.set_level(2, db)
+    get_clock().advance(3600 * (settings.goals_v3_plan_retry_hours + 1))
+    await engine.v3_tick()
+    assert len(sage_layers.calls) == 1 and goal.stage == "active"
 
 
 # -- ablation ----------------------------------------------------------------------

@@ -140,6 +140,22 @@ async def _call(model: str, system: str, user: str) -> str:
     )
 
 
+async def may_call(model_kind: str, goal_ids: list[str], now: Any, db: Any) -> bool:
+    """FU-08: the autonomy gate in front of every self-started model call of this module.
+
+    Sage spends one ``sage_calls`` unit. Swift passes ``spend=False``: there is no Swift
+    budget, so the call needs the level and no kill, mute or exhausted Sage budget, and takes
+    nothing. A refusal writes its trace row (in may_initiate) and the caller makes no call.
+    """
+    from aura.autonomy import controls
+
+    decision = await controls.may_initiate(
+        "sage_call", now=now, source=f"goal_engine:{model_kind}", refs=list(goal_ids),
+        spend=(model_kind == "sage"), db=db,
+    )
+    return bool(decision.allowed)
+
+
 async def sage_plan(goal: Any) -> list[dict[str, Any]]:
     """The single Sage call of a goal reaching crystal. Raises on call failure; an answer
     with no usable milestone returns an empty list."""

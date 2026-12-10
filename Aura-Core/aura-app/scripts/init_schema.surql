@@ -224,7 +224,7 @@ DEFINE FIELD completed ON goal TYPE option<datetime>;
 DEFINE FIELD parent_goal_id ON goal TYPE option<record<goal>>;
 DEFINE FIELD sub_goal_ids ON goal TYPE array DEFAULT [];
 DEFINE FIELD progress ON goal TYPE float DEFAULT 0.0;
-DEFINE FIELD emotional_alignment ON goal TYPE object DEFAULT {};
+DEFINE FIELD OVERWRITE emotional_alignment ON goal TYPE object FLEXIBLE DEFAULT {};
 DEFINE FIELD origin ON goal TYPE string;
 DEFINE INDEX goal_status ON goal FIELDS status;
 DEFINE INDEX goal_priority ON goal FIELDS priority;

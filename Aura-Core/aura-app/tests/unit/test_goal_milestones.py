@@ -59,7 +59,7 @@ async def db(monkeypatch):
 
 
 @pytest.fixture
-def layers(monkeypatch):
+def layers(monkeypatch, agenda_gate):
     fake = FakeLayers()
     monkeypatch.setattr(consult, "_get_layers", lambda: fake)
     return fake
@@ -578,3 +578,43 @@ async def test_crystallize_skill_seeds_once_and_tool_hidden_with_flag_off(db, mo
     assert "refine_goal" not in [r.name for r in reg.all()]
     for text in (crystallize.PLAN_SYSTEM, crystallize.CHECK_SYSTEM, crystallize.CONFLICT_SYSTEM):
         assert "—" not in text
+
+
+# ---- FU-08: model calls pass the autonomy gate ---------------------------------------------
+
+async def test_gate_refusal_makes_no_sage_call_and_waits_the_retry_window(db, layers, agenda_gate):
+    agenda_gate.return_value = Decision(False, "budget_exhausted:sage_calls")
+    eng = _engine(db)
+    goal = await _make(db, eng, stage="forming", **FULL)
+    await eng.v3_tick()
+    assert layers.calls == [] and goal.stage == "crystal" and goal.plan_requested_at
+    assert agenda_gate.await_args.args[0] == "sage_call" and agenda_gate.await_args.kwargs["spend"] is True
+    n = agenda_gate.await_count
+    await eng.v3_tick()
+    assert agenda_gate.await_count == n  # not asked again inside the window
+    agenda_gate.return_value = Decision(True, "level_2")
+    layers.answers = [_plan(_ms("m"))]
+    _advance(hours=settings.goals_v3_plan_retry_hours + 1)
+    await eng.v3_tick()
+    assert len(layers.calls) == 1 and goal.stage == "active"
+
+
+async def test_gate_refusal_makes_no_swift_calls(db, layers, agenda_gate):
+    eng = _engine(db)
+    await _make(db, eng, "a", stage="crystal", **FULL)
+    await _make(db, eng, "b", stage="crystal", **FULL)
+    g = await _make(db, eng, "m", stage="active", **FULL,
+                    milestones=[{"name": "x", "status": "open", "evidence_refs": [],
+                                 "evidence_spec": {"kind": "metric_threshold", "metric": "mood",
+                                                   "op": ">=", "value": 1}}])
+
+    async def refuse_sage(kind, **kw):
+        return Decision(False, "level_1_excludes_kind") if kind == "sage_call" else Decision(True, "ok")
+
+    agenda_gate.side_effect = refuse_sage
+    await eng.v3_tick()
+    assert layers.calls == []
+    sage = [c for c in agenda_gate.await_args_list if c.kwargs["source"] == "goal_engine:swift"]
+    assert sage and all(c.kwargs["spend"] is False for c in sage)  # Swift takes no unit
+    assert g.swift_checked_at is not None
+    assert not any(x.conflict_checked for x in eng.active_goals)  # a refused pair is asked later

@@ -3087,3 +3087,8 @@ TaskQueueService could not write to a database built from the real schema script
 - P2-33 autonomy levels 0-3 and budgets: Opus. Passed review; found goal creation broken on the real schema (FU-07).
 - FU-02 goal_id/tests_passed on delegated tasks: Sluice. Code correct first time; its tests failed (mock queue, RecordID.table). One Sluice retry with failure notes fixed the tests. Not escalated. Lesson: Sluice tests against mocks of internal classes tend to be wrong; the brief should point at an existing real-DB test to copy.
 - Full suite after P2-31..33 + FU-02: 1817 passed, 4 skipped.
+
+## Session 2026-12-10 (supervisor; Mai: Sonnet and Opus workers only, no Sluice)
+- FU-07 goal creation on the real schema: Sonnet. Supervisor change: emotional_alignment FLEXIBLE made OVERWRITE so existing databases get it.
+- FU-08 gate the v3 Sage/Swift calls, exempt needs_decision from the message budget: Sonnet. Passed review.
+- Full suite after FU-07/FU-08: 1825 passed, 4 skipped.

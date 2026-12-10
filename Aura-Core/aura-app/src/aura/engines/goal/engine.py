@@ -505,6 +505,8 @@ class GoalEngine(BaseEngine):
             return
         goal.plan_requested_at = now
         await self._persist_goal(goal)
+        if not await crystallize.may_call("sage", [goal.goal_id], now, self.db):
+            return  # refused: no call; the attempt above is stored, so the retry window applies
         try:
             milestones = await crystallize.sage_plan(goal)
         except Exception as e:
@@ -549,11 +551,12 @@ class GoalEngine(BaseEngine):
         if pending and self._swift_due(goal, now):
             goal.swift_checked_at = now
             await self._persist_goal(goal)
-            try:
-                looks = await crystallize.swift_check(goal, pending)
-            except Exception as e:
-                self.logger.warning(f"Swift milestone check failed for {goal.goal_id}: {e}")
-                looks = {}
+            looks: dict[int, str] = {}
+            if await crystallize.may_call("swift", [goal.goal_id], now, self.db):
+                try:
+                    looks = await crystallize.swift_check(goal, pending)
+                except Exception as e:
+                    self.logger.warning(f"Swift milestone check failed for {goal.goal_id}: {e}")
             for i, reason in looks.items():
                 goal.milestones[i]["needs_confirmation"] = True
                 goal.milestones[i]["note"] = reason
@@ -717,15 +720,18 @@ class GoalEngine(BaseEngine):
                         and a.goal_id not in (b.conflict_checked or [])
                         and self._swift_due(a, now) and self._swift_due(b, now)):
                     swift_used = True  # one pair check per tick
+                    allowed = await crystallize.may_call("swift", [a.goal_id, b.goal_id], now, self.db)
                     for g, other in ((a, b), (b, a)):
-                        g.swift_checked_at = now
-                        g.conflict_checked = [*(g.conflict_checked or []), other.goal_id]
+                        g.swift_checked_at = now  # a refusal also waits out swift_min_hours
+                        if allowed:  # a refused pair is asked again later
+                            g.conflict_checked = [*(g.conflict_checked or []), other.goal_id]
                         await self._persist_goal(g)
-                    try:
-                        contradictory, why = await crystallize.swift_conflict(a, b)
-                    except Exception as e:
-                        self.logger.warning(f"Swift conflict check failed: {e}")
-                        contradictory, why = False, ""
+                    contradictory, why = False, ""
+                    if allowed:
+                        try:
+                            contradictory, why = await crystallize.swift_conflict(a, b)
+                        except Exception as e:
+                            self.logger.warning(f"Swift conflict check failed: {e}")
                     if contradictory:
                         reason = f"their outcomes seem to contradict: {why}"
                 if not reason:
@@ -971,6 +977,14 @@ class GoalEngine(BaseEngine):
         candidates.sort(key=lambda g: g.priority * (1 - g.progress), reverse=True)
         return candidates[:2]  # Max 2 suggestions at a time
 
+    async def _create_goal_row(self, goal: Goal) -> None:
+        """Create the goal record under its own id. ``goal_id`` is the record id, not a
+        stored field (SCHEMAFULL rejects it, as it does ``metadata``); option fields reject null, so None is dropped."""
+        from aura.engines.goal.evidence import goal_rid
+
+        data = {k: v for k, v in goal.model_dump().items() if k not in ("goal_id", "metadata") and v is not None}
+        await self.db.query("CREATE $rid CONTENT $data", {"rid": goal_rid(goal.goal_id), "data": data})
+
     async def generate_goal_on_demand(
         self,
         trigger: str = "user_requested",
@@ -1098,7 +1112,7 @@ Return ONLY a JSON object with:
                     status = "proposed"
                 
                 goal = Goal(
-                    goal_id=f"goal:{uuid4().hex[:12]}",
+                    goal_id=uuid4().hex[:12],
                     name=goal_data.get("name", "New Goal"),
                     description=goal_data.get("description", ""),
                     goal_type=goal_data.get("goal_type", "curiosity_driven"),
@@ -1126,7 +1140,7 @@ Return ONLY a JSON object with:
                     return None
                 
                 # Store goal
-                await self.db.create(goal.goal_id, goal.model_dump())
+                await self._create_goal_row(goal)
                 self.active_goals.append(goal)
 
                 self.logger.info(f"✅ LLM-generated goal: {goal.name} (priority: {goal.priority:.2f}, status: {goal.status})")
@@ -1199,7 +1213,7 @@ Return ONLY a JSON object with:
             return None
 
         goal = Goal(
-            goal_id=f"goal:{uuid4().hex[:12]}",
+            goal_id=uuid4().hex[:12],
             name=template["name"],
             description=template["description"],
             goal_type=template["type"],
@@ -1223,9 +1237,7 @@ Return ONLY a JSON object with:
         # Store goal
         try:
             # option<...> goal fields reject null, so drop the unset ones
-            await self.db.create(
-                "goal", {k: v for k, v in goal.model_dump().items() if v is not None}
-            )
+            await self._create_goal_row(goal)
             self.active_goals.append(goal)
 
             self.logger.info(f"New goal formulated: {goal.name} ({trigger})")

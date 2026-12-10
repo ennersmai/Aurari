@@ -418,6 +418,9 @@ async def may_initiate(
         else:
             d = Decision(True, "owner_reminder" if owner_reminder else f"level_{level}")
             resource = None if owner_reminder else resource_for(kind)
+            if resource == "messages" and kind in settings.autonomy_budget_exempt_kinds:
+                resource = None  # FU-08: needs the level, spends and checks no message budget
+                cost["budget_exempt"] = True
             if resource is not None:
                 limit = budget_limits(level)[resource]
                 when = now or get_clock().now()
