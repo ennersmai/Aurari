@@ -26,6 +26,37 @@ class ModelTurn:
     cost: float = 0.0  # USD for this call when the provider reports it (OpenRouter usage.cost)
 
 
+class UsageText(str):
+    """Completion text that also carries the provider usage (FU-03).
+
+    Behaves as a plain ``str`` everywhere; ``usage`` is ``{"tokens_in", "tokens_out",
+    "cost_usd"}`` with None for anything the provider did not report.
+    """
+
+    usage: dict | None = None
+
+    def __new__(cls, text: str, usage: dict | None = None):
+        obj = super().__new__(cls, text)
+        obj.usage = usage
+        return obj
+
+
+def read_usage(data: Any) -> dict:
+    """Tokens and USD cost from an OpenAI/OpenRouter response body; None when absent."""
+    usage = data.get("usage") if isinstance(data, dict) else None
+    usage = usage if isinstance(usage, dict) else {}
+
+    def num(key: str, cast):
+        v = usage.get(key)
+        return cast(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 0 else None
+
+    return {
+        "tokens_in": num("prompt_tokens", int),
+        "tokens_out": num("completion_tokens", int),
+        "cost_usd": num("cost", float),
+    }
+
+
 def to_openai_tools(records: Iterable[Any]) -> list[dict]:
     """Map ``ToolRecord``s to OpenAI ``tools`` entries.
 

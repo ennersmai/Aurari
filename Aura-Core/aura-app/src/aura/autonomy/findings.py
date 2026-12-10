@@ -38,10 +38,25 @@ def _get_llm_client() -> UnifiedLLMClient:
     return _llm_client
 
 
-async def _draft_finding_summary(question_content: str, fact_lines: list[str]) -> str:
-    """Draft a short summary of the findings using an L2 model call."""
+async def _draft_finding_summary(question_content: str, fact_lines: list[str], db: Any = None) -> str:
+    """Draft a short summary of the findings using an L2 model call.
+
+    The call counts against the curiosity budget: skipped (fallback used) when the
+    budget is exhausted, otherwise its estimated tokens are recorded.
+    """
     if not fact_lines:
         return ""
+    fallback = "; ".join(fact_lines[:3])
+    from aura.autonomy import budget as budget_mod
+    try:
+        # Only the token and spend ceilings: the investigation that produced this
+        # finding has already been counted, so the investigations ceiling must not
+        # suppress its own summary (supervisor review, FU-04).
+        b = await budget_mod.load_budget(db=db)
+        if b.tokens <= 0 or b.spend_usd <= 0.0:
+            return fallback
+    except Exception:
+        logger.warning("budget check for finding summary failed", exc_info=True)
     model = settings.active_l2_model
     client = _get_llm_client()
     prompt = (
@@ -57,11 +72,17 @@ async def _draft_finding_summary(question_content: str, fact_lines: list[str]) -
             temperature=0.2,
             max_tokens=150,
         )
-        return resp.strip()
     except Exception as e:
         logger.warning("L2 draft for finding summary failed: %s", e)
         # Fallback: join the fact lines
-        return "; ".join(fact_lines[:3])
+        return fallback
+    try:
+        tokens = max(1, (len(prompt) + len(resp or "")) // 4)
+        cost = float(getattr(client, "last_cost_usd", 0.0) or 0.0)
+        await budget_mod.record_spend(tokens=tokens, spend_usd=cost, db=db)
+    except Exception:
+        logger.warning("recording finding summary spend failed", exc_info=True)
+    return resp.strip()
 
 
 async def publish(question: dict[str, Any], result: Any, db: Any = None) -> None:
@@ -146,7 +167,7 @@ async def publish(question: dict[str, Any], result: Any, db: Any = None) -> None
                 from aura.autonomy.investigation import _findings
                 fact_lines = _findings(report)
 
-            summary = await _draft_finding_summary(q_content, fact_lines)
+            summary = await _draft_finding_summary(q_content, fact_lines, db)
 
             # Create agenda finding item
             from aura.autonomy.agenda import AgendaService

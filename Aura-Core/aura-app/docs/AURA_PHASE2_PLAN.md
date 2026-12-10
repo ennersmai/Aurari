@@ -553,6 +553,9 @@ Change      1. Backend: one record per turn under turn_id with spans (pre-intent
 Tests       span record shape; API pagination; render test with a fixture turn.
 Done when   Mai can open any recent turn and see where the time and tokens went.
 Do not      log prompt text or API keys in spans; tokens and counts only.
+Split       (supervisor, 2026-12-10) P2-15a = items 1 and 2 (backend spans, token
+            accounting, API; no visual work, runs now, unblocks P2-40 and step 5). P2-15b =
+            item 3 (frontend), waits for Mai's /design approval with the rest of Part 6.
 ```
 
 ```

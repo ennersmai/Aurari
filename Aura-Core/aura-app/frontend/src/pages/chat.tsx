@@ -38,6 +38,7 @@ import { useAuraChannel } from '@/hooks/useAuraChannel';
 import { AgendaDrawer, useAgenda } from '@/components/agenda/AgendaDrawer';
 import NeuralSidebar from '@/components/neural/NeuralSidebar';
 import { useSocket } from '@/hooks/useSocket';
+import { shouldAppendChatMessage } from '@/utils/chatMessageEvent';
 import { useAppDispatch, useAppSelector } from '@/hooks/useRedux';
 import { 
   fetchConversations as fetchConversationsAction, 
@@ -856,6 +857,8 @@ export default function ChatPage() {
   // B1-07: owner event channel. `aura_message` events become assistant messages marked
   // "Aura started this"; agenda and autonomy state feed the header drawer. Task-report
   // polling below is unchanged.
+  const messagesRef = useRef(messages);
+  messagesRef.current = messages;
   const agenda = useAgenda();
   const auraHandlers = useMemo(() => ({
     ...agenda.handlers,
@@ -869,6 +872,19 @@ export default function ChatPage() {
         timestamp: p.delivered_at || new Date().toISOString(),
         conversationId: conversationIdRef.current || 'temp',
         auraStarted: true,
+      }));
+    },
+    // FU-06: Afterthought follow-ups pushed by the backend.
+    chat_message: (ev: { seq: number; payload: any }) => {
+      const p = ev.payload;
+      if (!shouldAppendChatMessage(p, conversationIdRef.current, messagesRef.current.map(m => m.id))) return;
+      dispatch(addMessage({
+        id: p.id,
+        content: p.content,
+        role: 'assistant',
+        timestamp: p.timestamp || new Date().toISOString(),
+        conversationId: p.conversationId,
+        afterthought: p.meta ?? null,
       }));
     },
   }), [agenda.handlers, dispatch]);

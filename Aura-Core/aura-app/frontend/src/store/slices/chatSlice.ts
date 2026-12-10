@@ -111,6 +111,9 @@ const chatSlice = createSlice({
       const message = action.payload;
       if (!message.id) {
         message.id = Date.now().toString() + Math.random().toString(36).substring(2, 9);
+      } else if (state.messages.some((m: { id?: string }) => m.id === message.id)) {
+        // FU-06: a pushed message (chat_message) can arrive again from the task-report poll.
+        return;
       }
       
       // Ensure we're not adding a duplicate message

@@ -96,7 +96,7 @@ class OllamaClient:
             Generated text response
         """
         # Strip unsupported kwargs for Ollama
-        sanitized_kwargs = {k: v for k, v in kwargs.items() if k not in ("reasoning",)}
+        sanitized_kwargs = {k: v for k, v in kwargs.items() if k not in ("reasoning", "usage")}
 
         payload = {
             "model": model,

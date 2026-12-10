@@ -252,16 +252,43 @@ def build_prompt(task: str, lens: str | None, refs: list[tuple[str, str]]) -> st
     return "\n\n".join(parts)
 
 
+async def call_with_usage(
+    model: str, system: str, user: str, max_tokens: int, temperature: float, timeout: float,
+) -> tuple[str, dict[str, Any] | None]:
+    """A plain call that returns ``(text, usage)``; usage is None when not reported.
+
+    Uses ``plain_call_with_usage`` when the client has it, else ``plain_call``.
+    """
+    layers = _get_layers()
+    fn = getattr(layers, "plain_call_with_usage", None)
+    if fn is None:
+        text = await asyncio.wait_for(
+            layers.plain_call(model, system, user, max_tokens, temperature), timeout=timeout
+        )
+        return text, None
+    return await asyncio.wait_for(fn(model, system, user, max_tokens, temperature), timeout=timeout)
+
+
+def usage_fields(usage: dict[str, Any] | None, tokens_in_est: int, tokens_out_est: int) -> dict[str, Any]:
+    """Real tokens and cost when the provider reported them, else the estimates and None."""
+    usage = usage or {}
+    tin, tout = usage.get("tokens_in"), usage.get("tokens_out")
+    return {
+        "tokens_in": tin if tin is not None else tokens_in_est,
+        "tokens_out": tout if tout is not None else tokens_out_est,
+        "cost_usd": usage.get("cost_usd"),
+    }
+
+
 async def _one_call(tier: str, model: str, lens: str | None, prompt: str) -> dict[str, Any]:
     started = time.monotonic()
     ok = True
+    usage = None
     try:
-        text = await asyncio.wait_for(
-            _get_layers().plain_call(
-                model, HELPER_SYSTEM, prompt,
-                settings.consult_helper_max_tokens, settings.consult_helper_temperature,
-            ),
-            timeout=settings.consult_helper_timeout_seconds,
+        text, usage = await call_with_usage(
+            model, HELPER_SYSTEM, prompt,
+            settings.consult_helper_max_tokens, settings.consult_helper_temperature,
+            settings.consult_helper_timeout_seconds,
         )
         text = (text or "").strip()
         if not text:
@@ -272,6 +299,7 @@ async def _one_call(tier: str, model: str, lens: str | None, prompt: str) -> dic
     return {
         "tier": tier, "model": model, "lens": lens, "ok": ok, "text": text,
         "tokens_in_est": estimate_tokens(prompt), "tokens_out_est": estimate_tokens(text),
+        **usage_fields(usage, estimate_tokens(prompt), estimate_tokens(text)),
         "latency_ms": round((time.monotonic() - started) * 1000, 1),
     }
 
@@ -361,8 +389,8 @@ async def run(arguments: Dict[str, Any]) -> Dict[str, Any]:
             "tool": "consult", "at": now, "tier": r["tier"], "model": r["model"], "lens": r["lens"],
             "ok": r["ok"], "refs": ref_ids, "tokens_in_est": r["tokens_in_est"],
             "tokens_out_est": r["tokens_out_est"], "latency_ms": r["latency_ms"],
-            # The plain call returns text only, so the provider cost is not reported.
-            "cost_usd": None,
+            "tokens_in": r["tokens_in"], "tokens_out": r["tokens_out"],
+            "cost_usd": r["cost_usd"],
         })
     logger.info("consult: tier=%s n=%d diverse=%s models=%s", tier, n, diverse, models)
 

@@ -3092,3 +3092,9 @@ TaskQueueService could not write to a database built from the real schema script
 - FU-07 goal creation on the real schema: Sonnet. Supervisor change: emotional_alignment FLEXIBLE made OVERWRITE so existing databases get it.
 - FU-08 gate the v3 Sage/Swift calls, exempt needs_decision from the message budget: Sonnet. Passed review.
 - Full suite after FU-07/FU-08: 1825 passed, 4 skipped.
+- FU-03 real consult costs: Sonnet. Passed review; per-turn USD budget hook left open (tool loop has none).
+- FU-04 finding summary in the curiosity budget: Sonnet. Supervisor fix: only token/spend ceilings skip the summary (the investigations ceiling suppressed the day's last summary).
+- FU-05 seed Council/Diverge/Crystallize skills at startup: Sonnet. Passed review.
+- FU-06 live chat_message in the chat: Sonnet. Supervisor fix: addMessage ignores an id already shown (push + poll duplicate).
+- P2-15 split into P2-15a (backend, now) and P2-15b (frontend, waits for /design approval).
+- Full suite: 1835 passed, 4 skipped; vitest 121 passed; frontend build ok.

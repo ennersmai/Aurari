@@ -115,7 +115,8 @@ async def run(arguments: Dict[str, Any]) -> Dict[str, Any]:
         state.records.append({
             "tool": "diverge", "at": now, "tier": r["tier"], "model": r["model"], "lens": key,
             "ok": r["ok"], "refs": [], "tokens_in_est": r["tokens_in_est"],
-            "tokens_out_est": r["tokens_out_est"], "latency_ms": r["latency_ms"], "cost_usd": None,
+            "tokens_out_est": r["tokens_out_est"], "latency_ms": r["latency_ms"],
+            "tokens_in": r["tokens_in"], "tokens_out": r["tokens_out"], "cost_usd": r["cost_usd"],
         })
         if r["ok"]:
             items.extend({"text": t, "model": r["model"], "lens": key} for t in parse_ideas(r["text"]))

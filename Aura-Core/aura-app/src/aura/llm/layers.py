@@ -705,6 +705,23 @@ If you must explain, include it in a "comment" field within the JSON object.""",
         No tools, no JSON mode, no reasoning toggle: the helper answers in text and
         the caller treats the text as data. Raises whatever the client raises.
         """
+        text, _usage = await self.plain_call_with_usage(model, system, user, max_tokens, temperature)
+        return text
+
+    async def plain_call_with_usage(
+        self,
+        model: str,
+        system: str,
+        user: str,
+        max_tokens: int,
+        temperature: float,
+    ) -> tuple[str, dict[str, Any] | None]:
+        """``plain_call`` plus the provider usage (FU-03).
+
+        Returns ``(text, usage)``; ``usage`` is ``{"tokens_in", "tokens_out",
+        "cost_usd"}`` (each None when not reported) or None when the provider gave
+        no usage at all (local models, fakes).
+        """
         result = await self.client.complete(
             messages=[
                 {"role": "system", "content": system},
@@ -713,8 +730,11 @@ If you must explain, include it in a "comment" field within the JSON object.""",
             model=model,
             temperature=temperature,
             max_tokens=max_tokens,
+            usage={"include": True},
         )
-        return result if isinstance(result, str) else str(getattr(result, "text", "") or "")
+        text = result if isinstance(result, str) else str(getattr(result, "text", "") or "")
+        usage = getattr(result, "usage", None)
+        return str(text), (usage if isinstance(usage, dict) else None)
 
     async def l1_instinct(
         self,

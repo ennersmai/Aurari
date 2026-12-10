@@ -402,3 +402,61 @@ async def test_runner_ask_user_route_creates_question_for_you_without_facts(db, 
     items = extract_rows(await db.query("SELECT * FROM agenda_item WHERE kind = 'question_for_you'"))
     assert len(items) == 1
     assert extract_rows(await db.query("SELECT * FROM memory WHERE provenance = 'external'")) == []
+
+
+# --- FU-04: the summary call counts against the curiosity budget ---
+
+class _CountingLLM:
+    def __init__(self):
+        self.calls = 0
+
+    async def complete(self, messages, model=None, **kw):
+        self.calls += 1
+        return "Pixel eats kibble twice a day."
+
+
+async def test_summary_call_adds_tokens_to_budget(db, monkeypatch):
+    from aura.autonomy import budget as budget_mod
+    llm = _CountingLLM()
+    monkeypatch.setattr(findings, "_get_llm_client", lambda: llm)
+    before = (await budget_mod.get_remaining(db=db))["tokens_used"]
+    out = await findings._draft_finding_summary("What does Pixel eat?", ["Pixel eats kibble", "twice a day"], db)
+    assert out == "Pixel eats kibble twice a day."
+    rem = await budget_mod.get_remaining(db=db)
+    assert llm.calls == 1
+    assert rem["tokens_used"] > before
+    assert rem["spend_usd_used"] == 0.0
+
+
+async def test_exhausted_budget_skips_call_and_item_still_has_content(db, question_owner, monkeypatch):
+    from aura.autonomy import budget as budget_mod, curiosity
+    monkeypatch.setattr(curiosity, "relevance", lambda q, ctx: 0.8)
+    llm = _CountingLLM()
+    monkeypatch.setattr(findings, "_get_llm_client", lambda: llm)
+    monkeypatch.setattr(settings, "curiosity_daily_tokens", 100)
+    await budget_mod.record_spend(tokens=100, db=db)
+    result = InvestigationResult(
+        question_id=str(question_owner["id"]),
+        state="resolved",
+        report="- Pixel the cat eats kibble twice a day\n- The vet recommends a weight check",
+        fact_ids=["fact:abc123"],
+        route="search",
+    )
+    await findings.publish(question_owner, result, db)
+    assert llm.calls == 0
+    items = extract_rows(await db.query("SELECT * FROM agenda_item WHERE kind = 'finding'"))
+    assert len(items) == 1
+    assert "Pixel" in items[0]["content"]
+    assert (await budget_mod.get_remaining(db=db))["tokens_used"] == 100
+
+
+async def test_investigations_ceiling_does_not_suppress_the_summary(db, monkeypatch):
+    """The day's last allowed investigation still gets its summary (supervisor review)."""
+    from aura.autonomy import budget as budget_mod
+    llm = _CountingLLM()
+    monkeypatch.setattr(findings, "_get_llm_client", lambda: llm)
+    monkeypatch.setattr(settings, "curiosity_daily_investigations", 1)
+    await budget_mod.record_spend(investigations=1, db=db)
+    out = await findings._draft_finding_summary("What does Pixel eat?", ["Pixel eats kibble"], db)
+    assert llm.calls == 1
+    assert out == "Pixel eats kibble twice a day."

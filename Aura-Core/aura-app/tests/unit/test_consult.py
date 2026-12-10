@@ -310,3 +310,64 @@ async def test_flag_off_is_the_old_behaviour(layers, monkeypatch):
     monkeypatch.setattr(settings, "tier_profiles_enabled", False)
     assert "consult" not in offered()
     assert (await consult.run(args()))["success"] is False
+
+
+# --- FU-03: real usage and cost ----------------------------------------------------
+
+
+class UsageLayers:
+    """A fake client with plain_call_with_usage; usage is what the provider reported."""
+
+    def __init__(self, usage) -> None:
+        self.usage = usage
+
+    async def plain_call_with_usage(self, model, system, user, max_tokens, temperature):
+        return f"answer from {model}", self.usage
+
+
+async def test_provider_usage_gives_real_tokens_and_cost(monkeypatch):
+    usage = {"tokens_in": 321, "tokens_out": 45, "cost_usd": 0.00123}
+    monkeypatch.setattr(consult, "_get_layers", lambda: UsageLayers(usage))
+    out = await consult.run(args())
+    assert out["success"] is True
+    rec = consult.turn_records()[0]
+    assert rec["cost_usd"] == 0.00123
+    assert rec["tokens_in"] == 321 and rec["tokens_out"] == 45
+    assert rec["tokens_in_est"] > 0  # the estimates stay on the record
+
+
+async def test_no_usage_keeps_estimates_and_unknown_cost(layers):
+    await consult.run(args())
+    rec = consult.turn_records()[0]
+    assert rec["cost_usd"] is None
+    assert rec["tokens_in"] == rec["tokens_in_est"]
+    assert rec["tokens_out"] == rec["tokens_out_est"]
+
+
+async def test_partial_usage_falls_back_per_field(monkeypatch):
+    monkeypatch.setattr(consult, "_get_layers", lambda: UsageLayers({"tokens_in": 9, "tokens_out": None, "cost_usd": None}))
+    await consult.run(args())
+    rec = consult.turn_records()[0]
+    assert rec["tokens_in"] == 9 and rec["tokens_out"] == rec["tokens_out_est"]
+    assert rec["cost_usd"] is None
+
+
+async def test_plain_call_with_usage_reads_usage_and_plain_call_stays_text():
+    from aura.llm.layers import LLMLayers
+    from aura.llm.tool_calls import UsageText, read_usage
+
+    body = {"usage": {"prompt_tokens": 10, "completion_tokens": 4, "cost": 0.5}}
+    seen: dict[str, Any] = {}
+
+    class Client:
+        async def complete(self, **kwargs):
+            seen.update(kwargs)
+            return UsageText("hi", read_usage(body))
+
+    layers = LLMLayers(client=Client())
+    text, usage = await layers.plain_call_with_usage("m/x", "s", "u", 50, 0.5)
+    assert text == "hi" and type(text) is str
+    assert usage == {"tokens_in": 10, "tokens_out": 4, "cost_usd": 0.5}
+    assert seen["usage"] == {"include": True} and "tools" not in seen
+    assert await layers.plain_call("m/x", "s", "u", 50, 0.5) == "hi"
+    assert read_usage({}) == {"tokens_in": None, "tokens_out": None, "cost_usd": None}

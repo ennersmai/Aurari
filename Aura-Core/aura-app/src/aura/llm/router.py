@@ -80,7 +80,7 @@ class LocalInferenceClient:
         client = await self._get_client()
 
         # Strip unsupported parameters for vanilla OpenAI-compatible endpoints
-        sanitized = {k: v for k, v in kwargs.items() if k not in ("reasoning",)}
+        sanitized = {k: v for k, v in kwargs.items() if k not in ("reasoning", "usage")}
 
         payload: dict[str, Any] = {
             "model": model,

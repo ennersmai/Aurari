@@ -106,13 +106,12 @@ def pick_members() -> list[tuple[str, str]]:
 async def _member_call(tier: str, model: str, question: str) -> dict[str, Any]:
     started = time.monotonic()
     ok = True
+    usage = None
     try:
-        text = await asyncio.wait_for(
-            _consult._get_layers().plain_call(
-                model, MEMBER_SYSTEM, f"Question: {question}",
-                settings.council_member_max_tokens, settings.council_member_temperature,
-            ),
-            timeout=settings.council_member_timeout_seconds,
+        text, usage = await _consult.call_with_usage(
+            model, MEMBER_SYSTEM, f"Question: {question}",
+            settings.council_member_max_tokens, settings.council_member_temperature,
+            settings.council_member_timeout_seconds,
         )
         text = (text or "").strip()
         if not text:
@@ -123,6 +122,7 @@ async def _member_call(tier: str, model: str, question: str) -> dict[str, Any]:
     return {
         "tier": tier, "model": model, "ok": ok, "text": text,
         "tokens_in_est": estimate_tokens(question), "tokens_out_est": estimate_tokens(text),
+        **_consult.usage_fields(usage, estimate_tokens(question), estimate_tokens(text)),
         "latency_ms": round((time.monotonic() - started) * 1000, 1),
     }
 
@@ -180,7 +180,8 @@ async def run(arguments: Dict[str, Any]) -> Dict[str, Any]:
             "tool": "council", "at": now, "tier": r["tier"], "model": r["model"], "lens": None,
             "ok": r["ok"], "refs": [], "tokens_in_est": r["tokens_in_est"],
             "tokens_out_est": r["tokens_out_est"], "latency_ms": r["latency_ms"],
-            "cost_usd": None, "question": question, "answer": r["text"],
+            "tokens_in": r["tokens_in"], "tokens_out": r["tokens_out"],
+            "cost_usd": r["cost_usd"], "question": question, "answer": r["text"],
         })
     logger.info("council: models=%s", [m for _, m in members])
     answered = [r for r in results if r["ok"]]

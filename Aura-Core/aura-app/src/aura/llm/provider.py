@@ -10,7 +10,9 @@ from aura.config import settings
 from aura.llm.tool_calls import (
     ModelTurn,
     StreamToolCallAccumulator,
+    UsageText,
     parse_openai_tool_calls,
+    read_usage,
 )
 
 logger = logging.getLogger(__name__)
@@ -274,6 +276,9 @@ class OpenRouterClient:
                     f"message_keys={list(msg.keys()) if isinstance(msg, dict) else type(msg)}"
                 )
                 raise ValueError("No completion returned from API")
+            if isinstance(kwargs.get("usage"), dict) and isinstance(content, str):
+                # The caller asked for usage (plain_call_with_usage, FU-03).
+                return UsageText(content, read_usage(data))
             return content
         else:
             raise ValueError("No completion returned from API")

@@ -188,6 +188,15 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     except Exception as e:  # noqa: BLE001
         logger.warning(f"Autonomy controls load failed (non-fatal): {e}")
 
+    # Built-in skill documents (FU-05): Council, Diverge, Crystallize (flag-gated).
+    try:
+        from aura.engines.learning.builtin_skills import seed_all
+        from aura.engines.learning.skill_store import SkillStore
+
+        await seed_all(SkillStore())
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"Built-in skill seeding failed (non-fatal): {e}")
+
     # Load every tool into the registry now that the database is connected and
     # the skill rows above have been registered (W2-35).
     try:
