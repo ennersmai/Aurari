@@ -218,7 +218,7 @@ async def start_task_graph(goal: Any, plan: dict[str, Any], *, db: Any = None) -
         if not d.allowed:
             return {"started": False, "reason": d.reason}
     store = TaskGraphStore(db)
-    graph = await store.create_graph(graph_goal, nodes, budget_usd, budget_minutes, origin=ORIGIN)
+    graph = await store.create_graph(graph_goal, nodes, budget_usd, budget_minutes, origin=ORIGIN, goal_ref=goal_id)
     await store.write_blackboard(graph.id, "plan", json.dumps({
         "goal": graph_goal, "origin": ORIGIN, "for_goal": goal_id,
         "nodes": [{"id": n.id, "kind": n.kind, "brief": n.brief} for n in nodes],

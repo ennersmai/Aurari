@@ -91,7 +91,7 @@ async def test_test_pass(db):
 
 async def _graph(db, goal_ref, statuses):
     g = await db.query(
-        "CREATE task_graph SET goal = $g, created_at = $n, updated_at = $n",
+        "CREATE task_graph SET goal = 'do the work', goal_ref = $g, created_at = $n, updated_at = $n",
         {"g": goal_ref, "n": _START},
     )
     for i, st in enumerate(statuses):
@@ -100,6 +100,21 @@ async def _graph(db, goal_ref, statuses):
             "success_criteria = 's', status = $st, created_at = $n, updated_at = $n",
             {"gr": g[0]["id"], "nid": f"n{i}", "st": st, "n": _START},
         )
+
+
+async def test_explicit_goal_links(db, monkeypatch):
+    from aura.tools import delegate
+    from aura.config import settings
+    from aura.engines.goal.evidence import existing_goal
+    from aura.executor.task_graph import TaskGraphStore
+    monkeypatch.setattr("aura.engines.goal.evidence.get_db_client", lambda: db)
+    monkeypatch.setattr(settings, "delegation_enabled", True)
+    assert (await delegate.run({"goal_id": "missing"}))["message"] == "Unknown goal_id"
+    assert await existing_goal("task:other", db) is None
+    await _insert_goal(db, _goal())
+    assert await existing_goal("g1", db) == await existing_goal("goal:g1", db) == "goal:g1"
+    graph = await TaskGraphStore(db).create_graph("objective", [], 1.0, 5, goal_ref="g1")
+    assert graph.goal_ref == "goal:g1"
 
 
 async def test_task_node_done(db):

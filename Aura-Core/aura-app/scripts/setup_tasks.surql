@@ -45,6 +45,7 @@ DEFINE INDEX IF NOT EXISTS idx_memory_namespace ON TABLE memory COLUMNS namespac
 
 DEFINE TABLE IF NOT EXISTS task_graph SCHEMAFULL;
 DEFINE FIELD IF NOT EXISTS goal             ON TABLE task_graph TYPE string;
+DEFINE FIELD IF NOT EXISTS goal_ref         ON TABLE task_graph TYPE option<string>;
 DEFINE FIELD IF NOT EXISTS status           ON TABLE task_graph TYPE string DEFAULT "planned"
     ASSERT $value IN ["planned", "running", "done", "partial", "failed", "over_budget", "interrupted", "cancelled"];
 DEFINE FIELD IF NOT EXISTS budget_usd       ON TABLE task_graph TYPE float DEFAULT 0;

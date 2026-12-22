@@ -234,6 +234,67 @@ async def test_positive_ceiling_allows_paid_model(db, monkeypatch):
     assert await ws.run_cycle(budget=_B) is not None
 
 
+@pytest.mark.parametrize("native", [False, True])
+async def test_zero_spend_local_failure_stops_investigation(db, monkeypatch, native):
+    from unittest.mock import AsyncMock
+    from aura.autonomy.investigation import InvestigationRunner
+    from aura.llm.unified_provider import UnifiedLLMClient
+    d, _, _ = db
+    for name, value in {"curiosity_daily_spend_usd": 0.0, "l3_native_tools": native,
+                        "local_llm_fallback_to_cloud": True, "investigation_model": "local/test"}.items():
+        monkeypatch.setattr(settings, name, value)
+    local, cloud = AsyncMock(), AsyncMock()
+    local.complete.side_effect = local.complete_with_tools.side_effect = ConnectionError("offline")
+    client = UnifiedLLMClient(cloud, local)
+    monkeypatch.setattr(client, "_get_cloud_fallback", lambda m: "paid")
+    q = (await d.query("CREATE question CONTENT $d", {"d": {
+        "content": "What?", "visibility": "owner", "status": "open", "recorded_at": _START}}))[0]
+    runner = InvestigationRunner(llm_client=client, executor=_Exec(), db=d)
+    result = await runner.run(q, "search", None)
+    assert result.state == "partial" and result.cost_usd == 0
+    cloud.complete.assert_not_called()
+    cloud.complete_with_tools.assert_not_called()
+    assert local.complete.call_count + local.complete_with_tools.call_count == 1
+    monkeypatch.setattr(settings, "curiosity_daily_spend_usd", 1.0)
+    cloud.complete.return_value = "ok"
+    assert await client.complete([], "local/test") == "ok"
+    cloud.complete.assert_awaited_once()
+
+
+async def test_free_cloud_route_never_switches_model(monkeypatch):
+    from unittest.mock import AsyncMock
+    from aura.llm.provider import OpenRouterClient
+    from aura.llm.unified_provider import UnifiedLLMClient
+    client = OpenRouterClient(api_key="test")
+    monkeypatch.setattr(type(settings), "get_fallback", lambda self, m: "paid")
+    execute = AsyncMock(side_effect=ValueError("no response"))
+    monkeypatch.setattr(client, "_execute_complete", execute)
+    try:
+        with pytest.raises(ValueError):
+            await UnifiedLLMClient(client).complete([], "free", no_cloud_fallback=True)
+        assert all(c.args[1] == "free" and "no_cloud_fallback" not in c.kwargs for c in execute.await_args_list)
+    finally:
+        await client.client.aclose()
+
+
+async def test_reasoning_only_preserves_cost(monkeypatch):
+    from unittest.mock import AsyncMock, Mock
+    from aura.llm.provider import OpenRouterClient
+    from aura.executor.task_scheduler import TaskGraphScheduler
+    monkeypatch.setattr(settings, "l3_native_tools", False)
+    client = OpenRouterClient(api_key="test")
+    response = Mock()
+    response.json.return_value = {"choices": [{"message": {"reasoning": "answer"}}], "usage": {"cost": 0.025}}
+    monkeypatch.setattr(client.client, "post", AsyncMock(return_value=response))
+    spent = []
+    generate, _ = TaskGraphScheduler(llm_client=client)._research_round([], "test", spent.append)
+    try:
+        assert [x async for x in generate("prompt", 0)][0] == "answer"
+        assert spent == [0.025]
+    finally:
+        await client.client.aclose()
+
+
 class _UsageLLM:
     """Fake provider: text replies carry a reported cost as FU-03 UsageText."""
 

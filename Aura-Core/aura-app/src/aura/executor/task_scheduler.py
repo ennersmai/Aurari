@@ -503,7 +503,9 @@ class TaskGraphScheduler:
             return NodeOutcome(ok=False, report="failed: the model returned no text")
         return NodeOutcome(ok=True, report=cap_report(text), transcript=text)
 
-    def _research_round(self, defs: list[dict], model: str, add_spend: Callable[[float], None]):
+    def _research_round(self, defs: list[dict], model: str, add_spend: Callable[[float], None],
+                        *, no_cloud_fallback: bool = False):
+        routing = {"no_cloud_fallback": True} if no_cloud_fallback else {}
         client = self._client()
         system = _RESEARCH_SYSTEM.format(limit=settings.task_node_report_max_tokens)
         tool_text = "\n".join(json.dumps(d) for d in defs)
@@ -517,7 +519,7 @@ class TaskGraphScheduler:
                 try:
                     turn = await client.complete_with_tools(
                         messages=[{"role": "system", "content": system}, {"role": "user", "content": loop_input}],
-                        model=model, tools=_openai_tools(defs), temperature=0.3,
+                        model=model, tools=_openai_tools(defs), temperature=0.3, **routing,
                         max_tokens=settings.inference_max_tokens)
                     if turn.text:
                         yield turn.text
@@ -528,6 +530,8 @@ class TaskGraphScheduler:
                         yield RoundUsage(turn.cost)
                     return
                 except Exception as exc:
+                    if no_cloud_fallback:
+                        raise
                     logger.warning("research node native tools failed; using text: %s", exc)
             # BH-02: ask for usage so the text path (and the final round) reports real cost,
             # as plain_call_with_usage does (FU-03). Local providers drop the kwarg.
@@ -535,7 +539,7 @@ class TaskGraphScheduler:
                 messages=[{"role": "system", "content": system if final else text_system},
                           {"role": "user", "content": loop_input}],
                 model=model, temperature=0.3, max_tokens=settings.inference_max_tokens,
-                usage={"include": True})
+                usage={"include": True}, **routing)
             usage = getattr(text, "usage", None)
             yield str(text or "")
             cost = usage.get("cost_usd") if isinstance(usage, dict) else None

@@ -230,11 +230,11 @@ class LearningEngine(BaseEngine):
 
     async def _compile_new_skill(self, experience: Experience) -> None:
         """
-        Compiles raw user instruction (JSON/Code) into an executable Skill + Triggers.
+        Register a local tool definition and its semantic triggers.
         """
         self.logger.info(f"Compiling new skill from experience {experience.experience_id}...")
         
-        user_input = experience.context.get("user_query", "")
+        # Natural-language teaching goes through _propose_taught_skill, above.
         metadata = experience.metadata or {}
         
         # Check if this is a local tool file ingestion
@@ -806,82 +806,6 @@ class LearningEngine(BaseEngine):
             self.logger.warning(f"Failed to get or create Tools parent skill: {e}")
             return None
         
-        # Original path: Parse from instruction text (for non-local tools)
-        # 1. The L4 "Architect" Prompt
-        # We use the L2 model (smart) via the L5 structure layer
-        prompt = f"""
-        You are the Aura Cognitive Architect. The user has provided a Tool Definition, MCP Schema, or Instruction.
-        
-        INPUT CONTEXT:
-        {user_input}
-        
-        YOUR GOAL:
-        1. Extract the JSON Schema / Tool Definition / Rule.
-        2. Generate 'Synthetic Triggers' (10+ phrases users might say to invoke this).
-        3. Identify Constraints & Risks.
-        
-        OUTPUT JSON:
-        {{
-            "skill_name": "short_snake_case_name",
-            "readable_name": "Human Readable Name",
-            "domain": "coding/finance/etc",
-            "description": "What this tool does",
-            "tool_definition": {{ ... extracted json schema ... }},
-            "execution_config": {{ "type": "mcp", "requires_auth": true/false }},
-            "triggers": ["phrase 1", "phrase 2", "phrase 3"],
-            "risk_level": "low/medium/high", 
-            "operational_insight": "One sentence rule on how to use this correctly"
-        }}
-        """
-
-        result = await self.llm_layers.l5_structure_analysis(
-            prompt=prompt, 
-            system_instruction="Skill Compiler",
-            model=self.llm_layers.l2_model  # Use the smart model
-        )
-        
-        if not result:
-            self.logger.error("Failed to compile skill: LLM returned no structure")
-            return
-
-        # 2. Lazy Import Skill Manager
-        from aura.engines.learning.skills import SkillTreeManager
-        skill_manager = SkillTreeManager()
-        
-        # 3. Create the Base Skill Node
-        skill_id = await skill_manager.create_skill(
-            name=result.get("readable_name", result.get("skill_name")),
-            domain=result.get("domain", "general"),
-            emotional_signature={"curiosity": 0.8, "competence": 0.5} 
-        )
-        
-        # 4. Save the Definition, Config, & Embeddings to SurrealDB
-        # We need to embed the description for Semantic Search
-        desc_embedding = await self.embeddings.embed(result.get("description", ""))
-        
-        await self.db.merge(skill_id, {
-            "skill_type": "mcp_tool",
-            "definition": result.get("tool_definition"),
-            "execution_config": result.get("execution_config"),
-            "risk_level": result.get("risk_level", "low"),
-            "description_embedding": desc_embedding
-        })
-        
-        # 5. Populate Semantic Triggers & insight in the background (non-blocking)
-        tool_name = result.get("skill_name") or result.get("readable_name") or "tool"
-        description = result.get("description", "")
-        domain = result.get("domain", "general")
-        self._add_background_task(
-            self._generate_triggers_background(skill_id, tool_name, description),
-            task_name=f"triggers:{tool_name}"
-        )
-        self._add_background_task(
-            self._create_skill_insight_background(result.get("readable_name", tool_name), description, domain, experience.user_id, experience.experience_id),
-            task_name=f"insight:{tool_name}"
-        )
-        
-        self.logger.info(f"✅ SKILL COMPILED: {tool_name} (ID: {skill_id}) - triggers/insight generating in background")
-
     async def ingest_local_tool_module(self, module_name: str) -> str:
         """
         Dynamically imports a local Python file from src/aura/tools/
@@ -1782,7 +1706,7 @@ IMPORTANT: Output an array of insight objects, not nested dicts.
         Returns:
             RecordID object
         """
-        from surrealdb import RecordID  # noqa: PYLANCE (resolved at runtime)
+        from surrealdb import RecordID
         if ":" in record_str:
             table, record_id = record_str.split(":", 1)
             return RecordID(table, record_id)

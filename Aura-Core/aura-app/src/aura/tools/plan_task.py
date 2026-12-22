@@ -27,6 +27,7 @@ TOOL_DEFINITION = {
     "parameters": {
         "type": "object",
         "properties": {
+            "goal_id": {"type": "string", "description": "Optional existing goal id for completion evidence."},
             "goal": {"type": "string", "description": "What the whole job should achieve."},
             "nodes": {
                 "type": "array",
@@ -259,6 +260,12 @@ async def run(arguments: Dict[str, Any]) -> Dict[str, Any]:
     # The conversation to report into: injected by the executor like _venue (P2-11).
     conversation_id = arguments.get("_conversation_id")
     extra = {"conversation_id": conversation_id} if isinstance(conversation_id, str) and conversation_id else {}
+    if arguments.get("goal_id") not in (None, ""):
+        from aura.engines.goal.evidence import existing_goal
+        ref = await existing_goal(arguments["goal_id"], store.db)
+        if not ref:
+            return _error("Unknown goal_id")
+        extra["goal_ref"] = ref
     graph = await store.create_graph(goal, nodes, budget_usd, budget_minutes, created_by_turn, **extra)
 
     # The plan as a blackboard entry (the chat message is posted by the scheduler, P2-11).

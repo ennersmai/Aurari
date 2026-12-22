@@ -63,6 +63,7 @@ class TaskNode(BaseModel):
 class TaskGraph(BaseModel):
     id: str = ""
     goal: str = Field(min_length=1)
+    goal_ref: str | None = None
     status: GraphStatus = GraphStatus.PLANNED
     budget_usd: float = Field(default=0.0, ge=0.0)
     budget_minutes: int = Field(default=0, ge=0)

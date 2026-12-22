@@ -101,7 +101,7 @@ def mock_workspaces(monkeypatch):
     # Patch _resolve_workspace_path to return a valid path
     from aura.executor import delegation
     original_resolve = delegation.DelegationRunner._resolve_workspace_path
-    async def mock_resolve(self):
+    def mock_resolve(self):
         from pathlib import Path
         return Path("/fake/workspace")
     monkeypatch.setattr(delegation.DelegationRunner, "_resolve_workspace_path", mock_resolve)

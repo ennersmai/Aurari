@@ -104,15 +104,26 @@ def _clip(text: str, max_tokens: int) -> str:
     return (cut[:space] if space > max_chars // 2 else cut).rstrip() + " ..."
 
 
-def _new_messages(older: list[dict[str, Any]], covered_hash: str | None) -> list[dict[str, Any]]:
-    """Messages of ``older`` after the last covered one (all when it is not found)."""
+def _anchor(older: list[dict[str, Any]], i: int) -> str:
+    from hashlib import sha256
     from aura.orchestrator.context_budget import fingerprint
 
+    previous = fingerprint(older[i - 1]) if i else ""
+    return sha256(f"{previous}:{fingerprint(older[i])}".encode()).hexdigest()
+
+
+def _new_messages(older: list[dict[str, Any]], covered_hash: str | None,
+                  covered_messages: int = 0) -> list[dict[str, Any]]:
+    """Resume nearest the stored offset, including legacy single-message hashes."""
+    from aura.orchestrator.context_budget import fingerprint
+
+    offset = min(len(older), max(0, covered_messages))
     if covered_hash:
-        for i in range(len(older) - 1, -1, -1):
-            if fingerprint(older[i]) == covered_hash:
-                return older[i + 1:]
-    return list(older)
+        for distance in range(len(older) + 1):
+            for i in (offset - 1 - distance, offset - 1 + distance):
+                if 0 <= i < len(older) and covered_hash in (fingerprint(older[i]), _anchor(older, i)):
+                    return older[i + 1:]
+    return older[offset:]
 
 
 def _within_input_budget(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -159,7 +170,7 @@ async def maybe_update(layers: Any, plan: Any, db: Any = None) -> str:
         if not older:
             return "not_needed"
         row = await load(key, db)
-        new = _new_messages(older, (row or {}).get("covered_hash"))
+        new = _new_messages(older, (row or {}).get("covered_hash"), int((row or {}).get("covered_messages") or 0))
         if not new:
             return "up_to_date"
         batch = _within_input_budget(new)
@@ -174,10 +185,8 @@ async def maybe_update(layers: Any, plan: Any, db: Any = None) -> str:
         text = _clip(str(text or ""), settings.context_summary_max_tokens)
         if not text:
             return "empty"
-        from aura.orchestrator.context_budget import fingerprint
-
-        covered = int((row or {}).get("covered_messages") or 0) + len(batch)
-        await save(key, text, fingerprint(batch[-1]), covered, model=model, db=db)
+        covered = len(older) - len(new) + len(batch)
+        await save(key, text, _anchor(older, covered - 1), covered, model=model, db=db)
         return "updated"
     except Exception as exc:  # noqa: BLE001 - a summary never blocks or breaks a turn
         logger.warning("conversation summary update failed: %s", exc)

@@ -140,10 +140,17 @@ async def test_actions_pin_correct_forget(db, world, monkeypatch):
         return [0.0] * 768
 
     monkeypatch.setattr(inspector, "_embed", fake_embed)
-    await inspector.pin_fact("old", inspector._PinBody(pinned=True))
-    row = (await db.query("SELECT pinned FROM $r", {"r": to_record_id("fact:old")}))[0]
+    with pytest.raises(HTTPException) as stale:
+        await inspector.pin_fact("old", inspector._PinBody(pinned=True))
+    assert stale.value.status_code == 409
+    await inspector.pin_fact("f1", inspector._PinBody(pinned=True))
+    row = (await db.query("SELECT pinned FROM $r", {"r": to_record_id("fact:f1")}))[0]
     assert row["pinned"] is True
     out = await inspector.correct_fact("f1", inspector._CorrectBody(content="Pixel eats salmon"))
+    with pytest.raises(HTTPException) as stale:
+        await inspector.correct_fact("f1", inspector._CorrectBody(content="another successor"))
+    assert stale.value.status_code == 409
+    assert len(await db.query("SELECT in FROM supersedes WHERE out = fact:f1")) == 1
     new_id = out["id"]
     old = (await db.query("SELECT valid_to FROM $r", {"r": to_record_id("fact:f1")}))[0]
     assert old["valid_to"] is not None

@@ -578,17 +578,17 @@ async def websocket_emotion_endpoint(websocket: WebSocket) -> None:
 @app.websocket("/v1/stream/emotions")
 async def websocket_emotion_stream_v1(websocket: WebSocket) -> None:
     """
-    V1 emotion streaming endpoint for VRM avatar animation.
+    V1 emotion streaming endpoint for browser avatar animation.
 
     Continuously pushes the full 27D emotion vector at ~10 Hz for
-    driving VRM blendshape animations in the frontend.
+    driving facial blendshape animations in the frontend.
 
     Connect: ws://127.0.0.1:8080/v1/stream/emotions
     """
     import asyncio as _asyncio
 
     await websocket.accept()
-    logger.info("VRM emotion stream connected (v1)")
+    logger.info("Avatar emotion stream connected (v1)")
 
     try:
         while True:
@@ -624,7 +624,7 @@ async def websocket_emotion_stream_v1(websocket: WebSocket) -> None:
             except _asyncio.CancelledError:
                 raise
             except Exception as e:
-                logger.error(f"VRM emotion stream error: {e}")
+                logger.error(f"Avatar emotion stream error: {e}")
                 await _asyncio.sleep(1.0)
 
     except _asyncio.CancelledError:
@@ -632,7 +632,7 @@ async def websocket_emotion_stream_v1(websocket: WebSocket) -> None:
     except Exception:
         pass
     finally:
-        logger.info("VRM emotion stream disconnected (v1)")
+        logger.info("Avatar emotion stream disconnected (v1)")
 
 
 @app.websocket("/ws/aura")

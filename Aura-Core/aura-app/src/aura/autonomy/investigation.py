@@ -178,6 +178,9 @@ class InvestigationRunner:
             final_text = await loop_task
         except _Stop as stop:
             reason = stop.reason
+        except Exception:
+            logger.warning("Investigation model or tool loop failed for %s", qid, exc_info=True)
+            reason = "research_failed"
         except asyncio.CancelledError:
             me = asyncio.current_task()
             if me is not None and me.cancelling():
@@ -200,7 +203,11 @@ class InvestigationRunner:
                      st: _Run, budget: InvestigationBudget, token: Any) -> str:
         model = curiosity_budget.investigation_model()
         defs = _research_tool_definitions()
-        inner_round, inner_final = sched._research_round(defs, model, lambda usd: None)
+        free_only = settings.curiosity_daily_spend_usd <= 0
+        if free_only and not curiosity_budget.is_free_model(model):
+            raise _Stop("paid_model")
+        inner_round, inner_final = sched._research_round(
+            defs, model, lambda usd: None, no_cloud_fallback=free_only)
 
         def check() -> None:
             if token is not None and token.paused:

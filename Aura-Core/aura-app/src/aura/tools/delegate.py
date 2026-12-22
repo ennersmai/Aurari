@@ -133,7 +133,12 @@ async def run(arguments: Dict[str, Any]) -> Dict[str, Any]:
     success_criteria = arguments.get("success_criteria", "").strip()
     budget = arguments.get("budget") or {}
     skill = arguments.get("skill", "").strip() or None
-    goal_id = arguments.get("goal_id", "").strip() or None
+    goal_id = None
+    if arguments.get("goal_id") not in (None, ""):
+        from aura.engines.goal.evidence import existing_goal
+        goal_id = await existing_goal(arguments["goal_id"])
+        if not goal_id:
+            return {"status": "ERROR", "message": "Unknown goal_id", "success": False}
 
     if not goal:
         return {

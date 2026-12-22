@@ -136,6 +136,21 @@ def _plan(history, key="conv:c1", budget=2000):
     )
 
 
+async def test_repeated_summary_boundary(db, monkeypatch):
+    from types import SimpleNamespace
+    from aura.orchestrator.context_budget import fingerprint
+    monkeypatch.setattr(settings, "layer_l5_enabled", True)
+    messages = [{"role": "user", "content": s} for s in ["hello", "ok", *map(str, range(7)), "ok"]]
+    plan = SimpleNamespace(overflow=True, key="repeat", floor_messages=0, full_history=messages)
+    await rolling_summary.save("repeat", "prior", fingerprint(messages[1]), 2, model="test", db=db)
+    assert rolling_summary._new_messages(messages, fingerprint(messages[1]), 2) == messages[2:]
+    assert await rolling_summary.maybe_update(_FakeL5(), plan, db=db) == "updated"
+    assert (await rolling_summary.load("repeat", db))["covered_messages"] == 10
+    assert await rolling_summary.maybe_update(_FakeL5(), plan, db=db) == "up_to_date"
+    plan.full_history = messages[3:7]
+    assert await rolling_summary.maybe_update(_FakeL5(), plan, db=db) == "up_to_date"
+
+
 async def test_summary_update_stores_only_for_its_own_conversation(db, monkeypatch):
     monkeypatch.setattr(settings, "context_budget_enabled", True)
     monkeypatch.setattr(settings, "context_summary_input_max_tokens", 100_000)

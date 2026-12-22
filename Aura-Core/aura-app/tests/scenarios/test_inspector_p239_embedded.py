@@ -99,6 +99,19 @@ async def test_striatum_channels_levels_features_and_daily(db):
     assert day["sides"]["striatum"]["miss_rate"] == 0.0
 
 
+async def test_afterthought_gate_and_result_count_once(db):
+    async def record(i, action, allowed):
+        await _create(db, f"autonomy_trace:g{i}", {"source": "afterthought", "action": action,
+                      "why": "gate", "at": get_clock().now(), "allowed": allowed})
+    await record(1, "initiate:afterthought", True)
+    await record(2, "afterthought:posted:correction", True)
+    result = (await inspector.get_confidence_view(days=30))["afterthought"]
+    assert result["runs"] == 1 and result["correction_rate"] == 1
+    await record(3, "initiate:afterthought", False)
+    result = (await inspector.get_confidence_view(days=30))["afterthought"]
+    assert result["outcomes"] == {"posted correction": 1, "refused": 1}
+
+
 async def test_confidence_afterthought_rate_and_recorded_confidence(db):
     now = get_clock().now()
     for i, action in enumerate(["afterthought:posted:correction", "afterthought:not_material",

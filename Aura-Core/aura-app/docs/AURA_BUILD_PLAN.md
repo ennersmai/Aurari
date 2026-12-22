@@ -3513,3 +3513,43 @@ Every item in wave 5 ships behind a flag with an ablation test, and is removed i
 - **Files:** `src/aura/orchestrator/coordinator.py` (the post-response chain `create_task` only), `src/aura/tools/request_pursuit.py`, tests
 - **Change:** hold the tasks in a module-level set with `add_done_callback(set.discard)`, as `_start_background_appraisal` does.
 - **Tests:** the task is in the set while running and gone after; a failing task is logged, not lost.
+
+---
+
+## Bug-hunt 2 fixes (docs/audit/bug_hunt_2_2026-12-10.md)
+
+**BH-05 OpenCode errors during a code node take the failure path (B1)**
+- **Tier:** frontier (Opus: task graphs, worktree lifecycle)
+- **Files:** `src/aura/executor/code_node.py` (`run`), `tests/unit/test_task_code_node.py`
+- **Change:** in `run()`, an `OpenCodeUnavailable` / `OpenCodeError` (or any other `Exception`) raised from `_work()` or `_await_merge()` is wrapped in a `CodeNodeError` and goes through the same path: `_abort_sessions()`, `_close_after_failure()` (WIP commit on the branch, worktree removed, empty branch deleted), `_failed(...)`. Cancellation handling unchanged. Abort and cleanup failures are logged, never raised over the original error.
+- **Tests:** `send` raising `OpenCodeUnavailable` on the build child aborts every session, removes the worktree, keeps a branch only when it has commits, and a rerun of the node then prepares cleanly; same for `OpenCodeError` from `answer_permission`; a generic `RuntimeError` takes the same path.
+
+**BH-06 The review verdict is the last verdict line (B2)**
+- **Tier:** bulk (Sonnet)
+- **Files:** `src/aura/executor/delegation.py` (`parse_verdict` only), `tests/unit/` (the existing verdict tests)
+- **Change:** only lines that start with `VERDICT:` (after whitespace, `re.MULTILINE`) count; the last such line decides. A PASS line and a FAIL line both present, with the last one PASS but a FAIL earlier, still uses the last line; a line like `VERDICT: PASS or VERDICT: FAIL: <reason>` (an echoed format) is ignored. No verdict line: unchanged behaviour.
+- **Tests:** the two audit cases ("cannot give VERDICT: PASS" mid-sentence then `VERDICT: FAIL: ...`; echoed format then `VERDICT: FAIL: ...`) read FAIL with the reason; a plain `VERDICT: PASS` at the end reads PASS; existing tests unchanged.
+
+**BH-07 Goal evidence links: bare goal ids and task graphs (B3, B4)**
+- **Tier:** frontier (Opus: persistence and schema)
+- **Files:** `src/aura/executor/delegation.py` (goal_id merge only), `src/aura/tools/delegate.py`, `src/aura/engines/goal/evidence.py`, `src/aura/executor/task_graph.py`, `src/aura/autonomy/initiative.py` (`start_task_graph`), the `plan_task` tool, `scripts/setup_tasks.surql` (`task_graph.goal_ref option<string>`), tests
+- **Change:** delegation stores `evidence.goal_rid(goal_id)` so a bare id or `goal:<id>` both link; `delegate` refuses (tool error) a goal id that does not exist. `task_graph` gets `goal_ref` (the normalised goal id), set by `initiative.start_task_graph` and by `plan_task` when L3 names a goal (optional arg); `_task_node_done` queries `goal_ref` instead of the objective text.
+- **Tests:** real schema: delegate with a bare id then tests passed meets a `test_pass` criterion; with `goal:<id>` too; unknown goal id refused; a graph started for a goal with one done node meets `task_node_done`; a graph for another goal does not.
+
+**BH-08 Inspector: confidence counts runs, superseded facts cannot be corrected (B5, B7)**
+- **Tier:** bulk (Sonnet)
+- **Files:** `src/aura/api/routes/inspector.py` (`get_confidence_view`, `_owned_fact` and the correct/pin routes), tests for the inspector routes
+- **Change:** the confidence view skips `autonomy_trace` actions starting with `initiate:`; a run that ended in a gate refusal (an `initiate:*` row with a refused outcome and no later outcome row) counts as one `refused` run. `correct` (and `pin`) on a fact with `valid_to` set returns 409 "this fact was already corrected; correct the current one".
+- **Tests:** one Afterthought that posts a correction gives `runs: 1`, `correction_rate: 1.0`, no `initiate:*` outcomes; a refused run shows as `refused`; correcting A twice gives 409 the second time and only one live successor.
+
+**BH-09 Rolling summary resumes at the covered position (B6)**
+- **Tier:** bulk (Sonnet)
+- **Files:** `src/aura/engines/memory/rolling_summary.py` (`_new_messages`, `maybe_update`), `tests/unit/` (rolling summary tests)
+- **Change:** use the stored `covered_messages` as the expected index of the covered message in `older` and accept the fingerprint match nearest to it (search outward from there); store a fingerprint of the covered message plus its predecessor so a repeated short reply cannot match. When nothing matches (history edited or trimmed), fold only the messages after the expected position, capped to the input budget, and do not re-count `covered_messages` beyond `len(older)`.
+- **Tests:** the audit case (two "ok" messages) folds the 8 skipped messages; an unchanged history after an update is `up_to_date`; a trimmed history does not re-fold everything; old rows with a single-message hash still resume.
+
+**BH-10 Ceiling 0 never pays; reasoning replies carry cost (B8, B9)**
+- **Tier:** frontier (Opus: money and the gate)
+- **Files:** `src/aura/autonomy/budget.py`, `src/aura/llm/unified_provider.py`, `src/aura/llm/provider.py` (`_execute_complete` reasoning fallback), `src/aura/executor/task_scheduler.py` (`_research_round`), tests in `tests/unit/test_curiosity_budget.py`
+- **Change:** when an investigation is allowed only because its model is free (local or in `AURA_CURIOSITY_FREE_MODELS`), its research calls pass a `no_cloud_fallback=True` kwarg that `UnifiedLLMClient` honours (a local failure raises instead of falling back; other clients drop the kwarg); a failing free model ends the investigation. The reasoning-only fallback in `_execute_complete` returns `UsageText(text, usage)` when the caller asked for usage, so the round records its cost.
+- **Tests:** ceiling 0, local model failing with fallback on: no cloud call, investigation ends; ceiling above 0: fallback unchanged; a reasoning-only reply with usage requested records its cost.

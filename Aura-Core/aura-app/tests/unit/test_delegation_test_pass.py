@@ -172,7 +172,7 @@ def mock_workspaces(monkeypatch):
     """Mock workspaces setting and workspace path resolution."""
     monkeypatch.setattr(settings, "workspaces", {"test": "/fake/workspace"})
     from aura.executor import delegation
-    async def mock_resolve(self):
+    def mock_resolve(self):
         from pathlib import Path
         return Path("/fake/workspace")
     monkeypatch.setattr(delegation.DelegationRunner, "_resolve_workspace_path", mock_resolve)
@@ -231,7 +231,9 @@ def mock_llm_client():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("linked_id", [GID, "g1"])
 async def test_delegation_with_goal_id_review_pass_sets_tests_passed_true(
+    linked_id,
     db, fake_client, mock_workspaces, mock_recall_engine, mock_llm_client
 ):
     """A delegation with goal_id whose review passes leaves a task with
@@ -264,7 +266,7 @@ async def test_delegation_with_goal_id_review_pass_sets_tests_passed_true(
         success_criteria="Tests pass",
         tokens=10000,
         minutes=30,
-        goal_id=GID,
+        goal_id=linked_id,
     )
 
     # Create a runner
@@ -286,7 +288,7 @@ async def test_delegation_with_goal_id_review_pass_sets_tests_passed_true(
         data={},
     )
     fake_client.script_review_events([review_success])
-    fake_client.set_review_summary("Review complete. VERDICT: PASS")
+    fake_client.set_review_summary("Review complete.\nVERDICT: PASS")
 
     # Use real TaskQueueService with embedded DB
     task_queue = TaskQueueService()
@@ -381,7 +383,7 @@ async def test_delegation_with_goal_id_review_failed_sets_tests_passed_false(
         data={},
     )
     fake_client.script_review_events([review_success])
-    fake_client.set_review_summary("Work does not meet criteria. VERDICT: FAIL: Missing tests")
+    fake_client.set_review_summary("Work does not meet criteria.\nVERDICT: FAIL: Missing tests")
 
     # Use real TaskQueueService with embedded DB
     task_queue = TaskQueueService()

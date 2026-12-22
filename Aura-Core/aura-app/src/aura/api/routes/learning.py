@@ -1,5 +1,6 @@
 """Learning Engine API routes."""
 
+import logging
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, status
@@ -7,6 +8,7 @@ from pydantic import BaseModel, Field
 
 from aura.models.learning import LearningContext, Insight
 
+logger = logging.getLogger(__name__)
 router = APIRouter()
 
 # Global learning engine reference (will be set by main.py)

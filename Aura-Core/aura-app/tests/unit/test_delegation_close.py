@@ -143,7 +143,7 @@ def mock_workspaces(monkeypatch):
     """Mock workspaces setting and workspace path resolution."""
     monkeypatch.setattr(settings, "workspaces", {"test": "/fake/workspace"})
     from aura.executor import delegation
-    async def mock_resolve(self):
+    def mock_resolve(self):
         from pathlib import Path
         return Path("/fake/workspace")
     monkeypatch.setattr(delegation.DelegationRunner, "_resolve_workspace_path", mock_resolve)
@@ -300,7 +300,7 @@ class TestDelegationClose:
             data={},
         )
         fake_client.script_review_events([review_success])
-        fake_client.set_review_summary("Review complete. VERDICT: PASS")
+        fake_client.set_review_summary("Review complete.\nVERDICT: PASS")
 
         with patch("aura.executor.delegation.get_task_queue", return_value=mock_task_queue), \
              patch("aura.engines.recall.engine.get_recall_engine", return_value=mock_recall_engine), \
@@ -351,7 +351,7 @@ class TestDelegationClose:
             data={},
         )
         fake_client.script_review_events([review_success])
-        fake_client.set_review_summary("Work does not meet criteria. VERDICT: FAIL: Missing tests")
+        fake_client.set_review_summary("Work does not meet criteria.\nVERDICT: FAIL: Missing tests")
 
         with patch("aura.executor.delegation.get_task_queue", return_value=mock_task_queue), \
              patch("aura.engines.recall.engine.get_recall_engine", return_value=mock_recall_engine), \
@@ -487,7 +487,7 @@ class TestDelegationClose:
         runner = DelegationRunner(DelegationConfig(
             goal="Test", workspace="test", agent="aura-build", success_criteria="Done", tokens=1000, minutes=10
         ))
-        verdict, reason = runner._parse_verdict("All good. VERDICT: PASS")
+        verdict, reason = runner._parse_verdict("All good.\nVERDICT: PASS")
         assert verdict == "PASS"
         assert reason == ""
 
@@ -497,7 +497,7 @@ class TestDelegationClose:
         runner = DelegationRunner(DelegationConfig(
             goal="Test", workspace="test", agent="aura-build", success_criteria="Done", tokens=1000, minutes=10
         ))
-        verdict, reason = runner._parse_verdict("Issues found. VERDICT: FAIL: Missing error handling")
+        verdict, reason = runner._parse_verdict("Issues found.\nVERDICT: FAIL: Missing error handling")
         assert verdict == "FAIL"
         assert reason == "Missing error handling"
 
@@ -507,7 +507,7 @@ class TestDelegationClose:
         runner = DelegationRunner(DelegationConfig(
             goal="Test", workspace="test", agent="aura-build", success_criteria="Done", tokens=1000, minutes=10
         ))
-        verdict, reason = runner._parse_verdict("Failed. VERDICT: FAIL:")
+        verdict, reason = runner._parse_verdict("Failed.\nVERDICT: FAIL:")
         assert verdict == "FAIL"
         assert reason == "No reason provided"
 
@@ -530,3 +530,25 @@ class TestDelegationClose:
         verdict, reason = runner._parse_verdict("")
         assert verdict == "needs_owner"
         assert "Empty" in reason
+
+    def test_parse_verdict_midsentence_then_fail_line(self):
+        """BH-06: a mid-sentence mention does not count; the FAIL line decides."""
+        from aura.executor.delegation import parse_verdict
+
+        text = "I cannot give VERDICT: PASS because tests are missing.\nVERDICT: FAIL: no tests"
+        assert parse_verdict(text) == ("FAIL", "no tests")
+
+    def test_parse_verdict_echoed_format_ignored(self):
+        """BH-06: an echoed format line is ignored."""
+        from aura.executor.delegation import parse_verdict
+
+        text = "End with VERDICT: PASS or VERDICT: FAIL: <reason>\nVERDICT: PASS or VERDICT: FAIL: <reason>\nVERDICT: FAIL: broken"
+        assert parse_verdict(text) == ("FAIL", "broken")
+        assert parse_verdict("VERDICT: PASS or VERDICT: FAIL: <reason>")[0] == "needs_owner"
+
+    def test_parse_verdict_last_line_wins(self):
+        """BH-06: the last verdict line decides, in both directions."""
+        from aura.executor.delegation import parse_verdict
+
+        assert parse_verdict("VERDICT: FAIL: early\nfixed\n  VERDICT: PASS") == ("PASS", "")
+        assert parse_verdict("VERDICT: PASS\nVERDICT: FAIL: late") == ("FAIL", "late")

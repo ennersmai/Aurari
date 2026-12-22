@@ -78,7 +78,10 @@ class UnifiedLLMClient:
         Returns:
             Generated text response
         """
+        no_fallback = kwargs.pop("no_cloud_fallback", False)
         client, actual_model, provider = self._resolve_provider(model)
+        if no_fallback and provider != "ollama":
+            kwargs["no_cloud_fallback"] = True
         logger.debug(f"Routing to {provider}: {actual_model}")
 
         try:
@@ -91,7 +94,7 @@ class UnifiedLLMClient:
             )
         except (ConnectionError, Exception) as e:
             # If local fails and fallback is enabled, try cloud
-            if provider == "ollama" and settings.local_llm_fallback_to_cloud:
+            if not no_fallback and provider == "ollama" and settings.local_llm_fallback_to_cloud:
                 cloud_model = self._get_cloud_fallback(model)
                 if cloud_model:
                     logger.warning(
@@ -120,7 +123,10 @@ class UnifiedLLMClient:
 
         A local failure falls back to cloud exactly as :meth:`complete` does.
         """
+        no_fallback = kwargs.pop("no_cloud_fallback", False)
         client, actual_model, provider = self._resolve_provider(model)
+        if no_fallback and provider != "ollama":
+            kwargs["no_cloud_fallback"] = True
         logger.debug(f"Routing tools to {provider}: {actual_model}")
 
         try:
@@ -134,7 +140,7 @@ class UnifiedLLMClient:
             )
         except (ConnectionError, Exception) as e:
             # If local fails and fallback is enabled, try cloud
-            if provider == "ollama" and settings.local_llm_fallback_to_cloud:
+            if not no_fallback and provider == "ollama" and settings.local_llm_fallback_to_cloud:
                 cloud_model = self._get_cloud_fallback(model)
                 if cloud_model:
                     logger.warning(

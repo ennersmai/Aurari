@@ -32,17 +32,23 @@ class Met:
     at: datetime
 
 
-def _bare(goal_id: str) -> str:
-    return goal_id.partition(":")[2] or goal_id
-
-
-def _goal_forms(goal_id: str) -> list[str]:
-    return [goal_id, _bare(goal_id)]
-
-
 def goal_rid(goal_id: str) -> Any:
     """Record id of a goal whether ``goal_id`` is ``goal:x`` or the bare ``x``."""
     return to_record_id(goal_id if ":" in goal_id else f"goal:{goal_id}")
+
+
+async def existing_goal(value: Any, db: Any = None) -> str | None:
+    """Resolve a tool argument to an existing goal, never a record in another table."""
+    from aura.db.query_utils import extract_rows
+
+    if not isinstance(value, str):
+        return None
+    bare = value.strip().removeprefix("goal:")
+    if not bare or ":" in bare:
+        return None
+    rid = goal_rid(bare)
+    rows = extract_rows(await (db or get_db_client()).query("SELECT id FROM $rid", {"rid": rid}))
+    return str(rid) if rows else None
 
 
 def _file_exists(spec: dict[str, Any]) -> str | None:
@@ -170,7 +176,7 @@ async def _resolve(db: Any, goal: Any, kind: Any, spec: dict[str, Any]) -> str |
 
 async def _task_node_done(db: Any, goal_id: str, spec: dict[str, Any]) -> str | None:
     graphs = await db.query(
-        "SELECT VALUE id FROM task_graph WHERE goal IN $forms", {"forms": _goal_forms(goal_id)}
+        "SELECT VALUE id FROM task_graph WHERE goal_ref = $ref", {"ref": str(goal_rid(goal_id))}
     )
     if not graphs:
         return None

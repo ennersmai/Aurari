@@ -8,6 +8,8 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, status
 from pydantic import BaseModel, Field
 
+from aura.config import settings
+
 router = APIRouter()
 
 _learning_engine: Any = None

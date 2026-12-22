@@ -3134,3 +3134,7 @@ TaskQueueService could not write to a database built from the real schema script
 - Bug hunt (docs/audit/bug_hunt_2026-12-10.md): 5 findings carded as BH-01..BH-04.
 - BH-01 Afterthought through may_initiate + kill registry: Opus. BH-02 ceiling 0 refuses paid investigations, research text path records cost: Opus. BH-03 delivery claim-then-spend, INSERT IGNORE day rows: Opus. BH-04 background task references: Sonnet. All passed review.
 - Full suite: 2234 passed, 5 skipped.
+
+### 2026-12-11
+- Bug hunt 2 (docs/audit/bug_hunt_2_2026-12-10.md): 9 findings B1..B9 carded as BH-05..BH-10 (same-file findings grouped).
+- Dispatched in parallel: BH-05 code node failure path (Opus), BH-06 verdict parser (Sonnet), BH-07 goal evidence links (Opus), BH-08 inspector confidence + superseded facts (Sonnet), BH-09 rolling summary position (Sonnet), BH-10 ceiling 0 fallback + reasoning cost (Opus).

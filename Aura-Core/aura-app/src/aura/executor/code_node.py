@@ -276,10 +276,8 @@ class CodeNodeRunner:
             return self._failed(exc)
         try:
             ready = await self._work()
-        except CodeNodeError as exc:
-            await self._abort_sessions()
-            kept = await self._close_after_failure()
-            return self._failed(exc, kept)
+        except Exception as exc:
+            return await self._handle_failure(exc)
         except asyncio.CancelledError:
             await self._abort_sessions()
             await self._close_after_failure()
@@ -288,12 +286,24 @@ class CodeNodeRunner:
             return ready
         try:
             return await self._await_merge(ready)
-        except CodeNodeError as exc:
-            await self._remove_worktree()
-            return self._failed(exc, kept=True)
+        except Exception as exc:
+            return await self._handle_failure(exc)
         except asyncio.CancelledError:
             await self._remove_worktree()
             raise
+
+    async def _handle_failure(self, exc: Exception) -> CodeNodeOutcome:
+        error = exc if isinstance(exc, CodeNodeError) else CodeNodeError(type(exc).__name__, str(exc))
+        try:
+            await self._abort_sessions()
+        except Exception:
+            logger.exception("Could not abort code sessions")
+        try:
+            kept = await self._close_after_failure()
+        except Exception:
+            logger.exception("Could not finish cleanup for %s", self.branch)
+            kept = False
+        return self._failed(error, kept)
 
     # -- outcomes -------------------------------------------------------------
 
@@ -809,8 +819,11 @@ class CodeNodeRunner:
 
     async def _close_after_failure(self) -> bool:
         """Keep any work on the branch, remove the worktree. True when the branch is kept."""
-        if not self._wt_created or self._wt_removed:
+        if not self._wt_created:
             return False
+        if self._wt_removed:
+            # Merge conflict or rejection already removed the worktree.
+            return await self._has_commits()
         try:
             await self._commit(f"WIP (code node failed) Aura task {self.graph.id} node {self.node.id}")
         except CodeNodeError as exc:

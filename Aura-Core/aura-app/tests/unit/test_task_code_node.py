@@ -255,6 +255,37 @@ async def finish(sched, gid):
 # -- tests ----------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize("mode", ["offline", "permission", "unexpected"])
+async def test_build_errors_clean_up(env, monkeypatch, mode):
+    from aura.connections.opencode_client import OpenCodeError, OpenCodeUnavailable
+    sched, store, client, decisions, ws = env
+    original = client.send
+
+    async def fail_permission(*args):
+        raise OpenCodeError(503, "failed", "broken permission")
+
+    async def send(sid, prompt):
+        if client.sessions[sid]["agent"] != "aura-build":
+            return await original(sid, prompt)
+        if mode == "offline":
+            raise OpenCodeUnavailable("offline")
+        if mode == "permission":
+            await client.queues[sid].put(WorkEvent(kind="permission", session_id=sid,
+                type="permission", data={"id": "p1", "action": "read"}))
+            return
+        (client.sessions[sid]["dir"] / "partial.txt").write_text("wip")
+        raise RuntimeError("unexpected")
+
+    monkeypatch.setattr(client, "send", send)
+    monkeypatch.setattr(client, "answer_permission", fail_permission)
+    gid = await start(sched, store, [code()])
+    await finish(sched, gid)
+    assert node(store, gid).status == "failed"
+    assert client.sessions and set(client.aborted) == set(client.sessions)
+    assert [Path(p).resolve() for p in worktrees(ws)] == [ws.resolve()]
+    assert branch_exists(ws) == (mode == "unexpected")
+
+
 async def test_full_flow_worktree_session_and_merge_after_approval(env, tmp_path):
     sched, store, client, decisions, ws = env
     before = head(ws)

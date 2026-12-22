@@ -92,15 +92,20 @@ def parse_verdict(summary: str) -> tuple[str, str]:
     if not summary:
         return "needs_owner", "Empty review summary"
 
-    # Look for VERDICT: PASS or VERDICT: FAIL: <reason> anywhere in the summary
-    pass_match = re.search(r"VERDICT:\s*PASS\b", summary)
-    if pass_match:
-        return "PASS", ""
-
-    fail_match = re.search(r"VERDICT:\s*FAIL:\s*(.*)", summary)
-    if fail_match:
-        reason = fail_match.group(1).strip()
-        return "FAIL", reason if reason else "No reason provided"
+    # Only lines that start with VERDICT: count, and the last one decides. An
+    # echoed format line ("VERDICT: PASS or VERDICT: FAIL: <reason>") is ignored.
+    last: tuple[str, str] | None = None
+    for m in re.finditer(r"^[ \t]*VERDICT:[ \t]*(PASS|FAIL:)(.*)$", summary, re.MULTILINE):
+        kind, rest = m.group(1), m.group(2)
+        if kind == "PASS":
+            if rest[:1].isalnum() or rest[:1] == "_" or re.match(r"\s+or\b", rest):
+                continue
+            last = ("PASS", "")
+        else:
+            reason = rest.strip()
+            last = ("FAIL", reason if reason else "No reason provided")
+    if last is not None:
+        return last
 
     # No verdict found
     return "needs_owner", "No verdict in review summary"
@@ -296,8 +301,8 @@ class DelegationRunner:
             await self._merge_task_fields(task_queue, task_id, {"origin": self.config.origin})
         # FU-02: store goal_id on the task if provided
         if self.config.goal_id:
-            from aura.db.query_utils import to_record_id
-            await self._merge_task_fields(task_queue, task_id, {"goal_id": to_record_id(self.config.goal_id)})
+            from aura.engines.goal.evidence import goal_rid
+            await self._merge_task_fields(task_queue, task_id, {"goal_id": goal_rid(self.config.goal_id)})
         try:
             await self._start_session(task_queue, task_id, brief)
         except BaseException:

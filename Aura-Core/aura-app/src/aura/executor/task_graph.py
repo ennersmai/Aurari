@@ -75,6 +75,7 @@ class TaskGraphStore:
         created_by_turn: str | None = None,
         conversation_id: str | None = None,
         origin: str | None = None,
+        goal_ref: str | None = None,
     ) -> TaskGraph:
         """Store a planned graph and its nodes; returns the graph with its id."""
         now = get_clock().now()
@@ -91,6 +92,9 @@ class TaskGraphStore:
             "created_at": now,
             "updated_at": now,
         }
+        if goal_ref:
+            from aura.engines.goal.evidence import goal_rid
+            data["goal_ref"] = str(goal_rid(goal_ref))
         if origin is not None:  # P2-33: "autonomous" for self-started graphs
             data["origin"] = origin
         await self.db.query("CREATE $rid CONTENT $data", {"rid": graph_rid, "data": data})

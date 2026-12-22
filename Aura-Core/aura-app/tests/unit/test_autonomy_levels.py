@@ -442,6 +442,11 @@ async def test_graph_needs_level_3_and_records_origin(db, titan):
     assert r["started"] is True and titan == [r["graph_id"]]
     graph = await TaskGraphStore(db).get_graph(r["graph_id"])
     assert graph.origin == "autonomous" and graph.conversation_id is None
+    assert graph.goal_ref == "goal:g1"
+    from aura.engines.goal.evidence import _task_node_done
+    await db.query("UPDATE task_node SET status = 'done' WHERE node_id = 'a'")
+    assert await _task_node_done(db, "g1", {"node_id": "a"})
+    assert not await _task_node_done(db, "other", {"node_id": "a"})
     # the daily task graph budget (1) is spent
     r2 = await initiative.start_task_graph(_goal(), PLAN, db=db)
     assert r2 == {"started": False, "reason": "budget_exhausted:task_graphs"}

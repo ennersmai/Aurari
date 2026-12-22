@@ -83,6 +83,7 @@ class OpenRouterClient:
         Returns:
             Generated text response
         """
+        no_fallback = kwargs.pop("no_cloud_fallback", False)
         # Retry logic with exponential backoff for transient errors (429, 504)
         last_error: Exception | None = None
         for attempt in range(MAX_RETRIES + 1):
@@ -149,7 +150,7 @@ class OpenRouterClient:
                 
                 if should_fallback or isinstance(e, httpx.RequestError):
                     # Check for fallback
-                    fallback_model = settings.get_fallback(model)
+                    fallback_model = None if no_fallback else settings.get_fallback(model)
                     
                     if fallback_model and fallback_model != model:
                         logger.warning(
@@ -275,7 +276,7 @@ class OpenRouterClient:
                             f"OpenRouter returned empty content, "
                             f"using '{fallback_key}' as fallback (model={model})."
                         )
-                        return fallback
+                        return UsageText(fallback, read_usage(data)) if isinstance(kwargs.get("usage"), dict) else fallback
                 request_id = response.headers.get("x-request-id") or response.headers.get("x-openrouter-request-id")
                 logger.warning(
                     f"OpenRouter returned no message.content (model={model}, request_id={request_id}). "

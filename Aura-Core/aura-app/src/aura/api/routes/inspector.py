@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import logging
 import re
+from uuid import uuid4
 from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, HTTPException, Query
@@ -271,7 +272,7 @@ class _CorrectBody(BaseModel):
     content: str = Field(min_length=1, max_length=2000)
 
 
-async def _owned_fact(db, fact_id: str) -> tuple:
+async def _owned_fact(db, fact_id: str, *, current: bool = True) -> tuple:
     if not re.match(r"^[A-Za-z0-9_]{1,64}$", fact_id):
         raise HTTPException(status_code=400, detail="invalid fact id")
     rid = to_record_id(f"fact:{fact_id}")
@@ -281,6 +282,8 @@ async def _owned_fact(db, fact_id: str) -> tuple:
     )
     if not rows:
         raise HTTPException(status_code=404, detail="fact not found")
+    if current and rows[0].get("valid_to") is not None:
+        raise HTTPException(status_code=409, detail="this fact was already corrected; correct the current one")
     return rid, rows[0]
 
 
@@ -288,7 +291,9 @@ async def _owned_fact(db, fact_id: str) -> tuple:
 async def pin_fact(fact_id: str, body: _PinBody) -> dict:
     db = _db()
     rid, _ = await _owned_fact(db, fact_id)
-    await db.query("UPDATE $rid SET pinned = $pinned", {"rid": rid, "pinned": body.pinned})
+    if not await db.query("UPDATE $rid SET pinned = $pinned WHERE valid_to IS NONE RETURN id",
+                          {"rid": rid, "pinned": body.pinned}):
+        raise HTTPException(status_code=409, detail="this fact was already corrected; correct the current one")
     return {"id": f"fact:{fact_id}", "pinned": body.pinned}
 
 
@@ -296,7 +301,7 @@ async def pin_fact(fact_id: str, body: _PinBody) -> dict:
 async def forget_fact(fact_id: str) -> dict:
     """Archive a fact: recall and the constellation no longer show it."""
     db = _db()
-    rid, _ = await _owned_fact(db, fact_id)
+    rid, _ = await _owned_fact(db, fact_id, current=False)
     await db.query("UPDATE $rid SET archived = true", {"rid": rid})
     return {"id": f"fact:{fact_id}", "archived": True}
 
@@ -325,12 +330,24 @@ async def correct_fact(fact_id: str, body: _CorrectBody) -> dict:
         "embedding": await _embed(content),
         "pinned": bool(old.get("pinned")),
     }
-    created = await db.query("CREATE fact CONTENT $data", {"data": data})
-    new_id = created[0]["id"]
-    await db.query("UPDATE $rid SET valid_to = $now", {"rid": rid, "now": now})
-    await db.query("RELATE $new->supersedes->$old", {"new": new_id, "old": rid})
-    for row in await db.query("SELECT out FROM about WHERE in = $old", {"old": rid}):
-        await db.query("RELATE $new->about->$entity", {"new": new_id, "entity": row["out"]})
+    # Embedding can take seconds. Claim the still-current fact and write all edges
+    # atomically so concurrent requests cannot leave two live successors.
+    new_id = to_record_id(f"fact:{uuid4().hex}")
+    await db.query("""
+        BEGIN TRANSACTION;
+        LET $claimed = UPDATE $old SET valid_to = $now WHERE valid_to IS NONE AND archived != true RETURN id;
+        IF array::len($claimed) = 1 {
+            CREATE $new CONTENT $data;
+            RELATE $new->supersedes->$old;
+            FOR $entity IN (SELECT VALUE out FROM about WHERE in = $old) {
+                RELATE $new->about->$entity;
+            };
+        };
+        COMMIT TRANSACTION;
+    """, {"old": rid, "new": new_id, "data": data, "now": now})
+    if not await db.query("SELECT id FROM $new", {"new": new_id}):
+        await _owned_fact(db, fact_id)
+        raise HTTPException(status_code=503, detail="fact correction was not saved")
     return {"id": _sid(new_id), "supersedes": f"fact:{fact_id}"}
 
 
@@ -914,7 +931,7 @@ async def get_confidence_view(days: int = Query(default=30, ge=1, le=365)) -> di
             "SELECT insight_id, domain, type, confidence, application_count FROM insight "
             "WHERE deprecated != true ORDER BY confidence DESC LIMIT 20")
         after = await db.query(
-            "SELECT action, at FROM autonomy_trace WHERE source = 'afterthought' AND at >= $since "
+            "SELECT action, allowed, at FROM autonomy_trace WHERE source = 'afterthought' AND at >= $since "
             "ORDER BY at", {"since": since})
     except Exception as exc:  # noqa: BLE001
         logger.warning("inspector confidence query failed: %s", exc)
@@ -930,12 +947,17 @@ async def get_confidence_view(days: int = Query(default=30, ge=1, le=365)) -> di
     per_day: dict[str, dict[str, int]] = {}
     for r in after:
         action = str(r["action"])
-        kind = action.removeprefix("afterthought:").replace("posted:", "posted ")
+        if action.startswith("initiate:"):
+            if r.get("allowed") is not False:
+                continue
+            kind = "refused"
+        else:
+            kind = action.removeprefix("afterthought:").replace("posted:", "posted ")
         outcomes[kind] = outcomes.get(kind, 0) + 1
         d = per_day.setdefault(_day(r["at"]) or "unknown", {"runs": 0, "corrected": 0})
         d["runs"] += 1
         d["corrected"] += 1 if kind == "posted correction" else 0
-    runs = len(after)
+    runs = sum(outcomes.values())
     corrected = outcomes.get("posted correction", 0)
     return {
         "skills": skills,
