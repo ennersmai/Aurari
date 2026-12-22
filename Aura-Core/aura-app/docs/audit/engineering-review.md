@@ -44,3 +44,9 @@ Additional repairs remove a dead compiler block, restore the school settings imp
 - The Windows launcher passed a locked Cargo check under the installed MSVC developer environment. The default GNU build failed during Tauri resource processing. The launcher has no Rust unit tests. Signing, installer packaging and native tray behavior were outside the check.
 - Python dependency consistency passed `pip check`. A focused Ruff check for undefined names and related runtime errors passed. This is not a full lint or dependency advisory review. The first backend test run stalled because the fake investigation route no longer passed the zero-spend guard. The fixture now uses a local model and bounded waits.
 - A tracked-file scan checked common key formats and obvious runtime artifacts. It does not prove that the tree contains no private information. The historical notes and test examples include personal references. Keep the repository private.
+
+### Final backend run
+
+On Python 3.14.6, pytest collected 2,254 tests. **2,249 passed, 5 skipped, 298 warnings**, in 22 minutes 21 seconds. The skips were the real OpenCode startup test and four symlink checks in consult, policy and repo mapping. Repeat those checks in a symlink-capable environment with a configured OpenCode installation before relying on live workspace boundary behavior.
+
+The warnings include deprecated coroutine detection and naive UTC datetimes. In particular, `src/aura/models/messages.py` calls `datetime.utcnow().timestamp()`. Calling `timestamp()` on a naive UTC datetime treats it as local time, shifting the event time on non-UTC machines. Use an aware UTC clock and add a non-UTC timestamp test. Replace `asyncio.iscoroutinefunction` in the tool executor with `inspect.iscoroutinefunction` before migrating Python versions.

@@ -3138,3 +3138,9 @@ TaskQueueService could not write to a database built from the real schema script
 ### 2026-12-11
 - Bug hunt 2 (docs/audit/bug_hunt_2_2026-12-10.md): 9 findings B1..B9 carded as BH-05..BH-10 (same-file findings grouped).
 - Dispatched in parallel: BH-05 code node failure path (Opus), BH-06 verdict parser (Sonnet), BH-07 goal evidence links (Opus), BH-08 inspector confidence + superseded facts (Sonnet), BH-09 rolling summary position (Sonnet), BH-10 ceiling 0 fallback + reasoning cost (Opus).
+
+### 2026-12-22
+
+- BH-05 through BH-10 verified. See docs/audit/engineering-review.md for changes and remaining gaps.
+- Final pytest run passed 2,249 tests with 5 skips and 298 warnings. All 215 frontend tests, type checking, production build and MSVC cargo check passed. The npm audit returned zero findings.
+- Retired VRM generator. Prepared the browser GLB stage with ARKit mapping and SVG fallback. A real MetaHuman export, live speech and gaze, and physical GPU profiling are still pending.
