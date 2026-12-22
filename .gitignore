@@ -75,3 +75,14 @@ Aura-Core/aura-app/.aura/
 
 # Frontend TypeScript build cache
 *.tsbuildinfo
+
+# Private local avatar exports, engine projects and editor caches
+Aura-Core/aura-app/frontend/public/avatars/
+*.vrm
+*.vrma
+*.uasset
+*.umap
+DerivedDataCache/
+.pytest_cache/
+.ruff_cache/
+Aura-Core/aura-app/frontend/tsc_output.txt

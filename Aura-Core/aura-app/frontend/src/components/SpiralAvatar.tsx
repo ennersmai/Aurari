@@ -7,6 +7,7 @@ interface SpiralAvatarProps {
   size?: number;
   className?: string;
   isAnimating?: boolean;
+  staticIcon?: boolean;
 }
 
 /**
@@ -14,11 +15,34 @@ interface SpiralAvatarProps {
  * Perfect symbolic representation of emergent non-linear consciousness.
  * r = a + b * θ with breathing animation and slow rotation.
  */
-export default function SpiralAvatar({ 
+const spiral = Array.from({ length: 180 }, (_, i) => {
+  const theta = i / 180 * Math.PI * 5.2;
+  const radius = 1 + theta * 2.45;
+  return [50 + radius * Math.cos(theta), 50 - radius * Math.sin(theta)]
+    .map(value => value.toFixed(2)).join(",");
+}).join(" ");
+
+export default function SpiralAvatar(props: SpiralAvatarProps) {
+  const [unavailable, setUnavailable] = React.useState(false);
+  if (props.staticIcon || unavailable) {
+    return (
+      <svg width={props.size ?? 64} height={props.size ?? 64} viewBox="0 0 100 100"
+           className={`spiral-avatar ${props.className ?? ""}`} role="img" aria-label="Aura">
+        <circle cx="50" cy="50" r="48" stroke="#c09c5866" fill="#c09c5810" />
+        <polyline points={spiral} fill="none" stroke="#d7ae65" strokeWidth="3"
+                  strokeLinecap="round" strokeDasharray="0.5 5" />
+      </svg>
+    );
+  }
+  return <AnimatedSpiral {...props} onUnavailable={setUnavailable} />;
+}
+
+function AnimatedSpiral({
   size = 64, 
   className = "", 
-  isAnimating = true 
-}: SpiralAvatarProps) {
+  isAnimating = true,
+  onUnavailable,
+}: SpiralAvatarProps & { onUnavailable: (value: boolean) => void }) {
   const mountRef = useRef<HTMLDivElement>(null);
   const sceneRef = useRef<THREE.Scene | null>(null);
   const rendererRef = useRef<THREE.WebGLRenderer | null>(null);
@@ -80,11 +104,15 @@ export default function SpiralAvatar({
     camera.position.z = 2.5;
     
     // Renderer - very lightweight
-    const renderer = new THREE.WebGLRenderer({ 
-      antialias: true, 
-      alpha: true,
-      powerPreference: "high-performance"
-    });
+    let renderer: THREE.WebGLRenderer;
+    try {
+      renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+    } catch {
+      onUnavailable(true);
+      return;
+    }
+    const lost = () => onUnavailable(true);
+    renderer.domElement.addEventListener("webglcontextlost", lost);
     renderer.setSize(size, size);
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.8)); // Cap for performance
     renderer.shadowMap.enabled = false;
@@ -157,6 +185,7 @@ export default function SpiralAvatar({
 
     // Cleanup
     return () => {
+      renderer.domElement.removeEventListener("webglcontextlost", lost);
       if (animationFrameRef.current) {
         cancelAnimationFrame(animationFrameRef.current);
       }
@@ -175,7 +204,7 @@ export default function SpiralAvatar({
       rendererRef.current = null;
       pointsRef.current = null;
     };
-  }, [size, isAnimating, positions, colors, sizes]);
+  }, [size, isAnimating, positions, colors, sizes, onUnavailable]);
 
   // Handle window resize for responsive behavior
   useEffect(() => {

@@ -8,59 +8,7 @@
 
 import * as THREE from 'three';
 
-/** The 52 ARKit blend shape names (mirrors channels.ts ARKIT_BLEND_SHAPES). */
-const ARKIT_BLEND_SHAPES: readonly string[] = [
-  "browDownLeft",
-  "browDownRight",
-  "browInnerUp",
-  "browOuterUpLeft",
-  "browOuterUpRight",
-  "cheekPuff",
-  "cheekSquintLeft",
-  "cheekSquintRight",
-  "eyeBlinkLeft",
-  "eyeBlinkRight",
-  "eyeLookDownLeft",
-  "eyeLookDownRight",
-  "eyeLookInLeft",
-  "eyeLookInRight",
-  "eyeLookOutLeft",
-  "eyeLookOutRight",
-  "eyeLookUpLeft",
-  "eyeLookUpRight",
-  "eyeSquintLeft",
-  "eyeSquintRight",
-  "eyeWideLeft",
-  "eyeWideRight",
-  "jawForward",
-  "jawLeft",
-  "jawOpen",
-  "jawRight",
-  "mouthClose",
-  "mouthDimpleLeft",
-  "mouthDimpleRight",
-  "mouthFunnel",
-  "mouthLeft",
-  "mouthLowerDownLeft",
-  "mouthLowerDownRight",
-  "mouthPressLeft",
-  "mouthPressRight",
-  "mouthPucker",
-  "mouthRight",
-  "mouthRollLower",
-  "mouthRollUpper",
-  "mouthShrugLower",
-  "mouthShrugUpper",
-  "mouthSmileLeft",
-  "mouthSmileRight",
-  "mouthStretchLeft",
-  "mouthStretchRight",
-  "mouthUpperUpLeft",
-  "mouthUpperUpRight",
-  "noseSneerLeft",
-  "noseSneerRight",
-  "tongueOut",
-] as const;
+import { ARKIT_BLEND_SHAPES } from "./controller/channels";
 
 type ArkitShape = (typeof ARKIT_BLEND_SHAPES)[number];
 
@@ -436,6 +384,7 @@ export function buildPlaceholderHead(): THREE.Mesh {
     influences.push(0);
   }
   mesh.morphTargetInfluences = influences;
+  mesh.morphTargetDictionary = Object.fromEntries(ARKIT_BLEND_SHAPES.map((name, i) => [name, i]));
 
   return mesh;
 }

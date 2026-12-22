@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "identifier": "com.aura.launcher",
   "build": {
-    "frontendDist": "../dist"
+    "frontendDist": "../ui"
   },
   "app": {
     "windows": [],

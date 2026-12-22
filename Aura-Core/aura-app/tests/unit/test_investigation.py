@@ -53,6 +53,7 @@ async def db(monkeypatch):
     for mod in (grants, agenda, trace):
         monkeypatch.setattr(mod, "get_db_client", lambda: d)
     monkeypatch.setattr(settings, "curiosity_enabled", True)
+    monkeypatch.setattr(settings, "investigation_model", "local/scripted")
     monkeypatch.setattr(settings, "l3_native_tools", False)
     monkeypatch.setattr(settings, "goals_v2_enabled", True)
     d.clock = clock
@@ -150,8 +151,10 @@ async def test_pause_mid_run_within_two_seconds_and_resume(db, ex):
     llm = FakeLLM([CALL_READ, REPORT], hang_on=1)
     runner = _runner(db, ex, llm)
     task = asyncio.create_task(runner.run(q, "search", BIG, token))
-    while llm.calls < 2:
-        await asyncio.sleep(0.01)
+    async with asyncio.timeout(5):
+        while llm.calls < 2:
+            assert not task.done(), task.result()
+            await asyncio.sleep(0.01)
     t0 = time.monotonic()
     token.pause()
     r = await asyncio.wait_for(task, 2)
@@ -183,8 +186,10 @@ async def test_kill_switch_cancels_run(db, ex):
     ex.block = asyncio.Event()
     q = await _question(db)
     task = asyncio.create_task(_runner(db, ex, FakeLLM([CALL_READ])).run(q, "search", BIG, PauseToken()))
-    while not ex.ran:
-        await asyncio.sleep(0.01)
+    async with asyncio.timeout(5):
+        while not ex.ran:
+            assert not task.done(), task.result()
+            await asyncio.sleep(0.01)
     assert [t["kind"] for t in registry.registered()] == ["investigation"]
     await registry.cancel_all("test")
     r = await asyncio.wait_for(task, 2)

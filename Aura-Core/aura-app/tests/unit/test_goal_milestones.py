@@ -163,7 +163,7 @@ async def test_test_pass_task_node_and_metric(db):
     assert set(await _met(goal, db)) == {"test_pass"}  # one complete task is below the threshold of 2
     await db.query(mk, {"g": to_record_id(GID), "p": False})
     assert set(await _met(goal, db)) == {"test_pass", "metric_threshold"}
-    g = await db.query("CREATE task_graph SET goal = $g, created_at = $n, updated_at = $n",
+    g = await db.query("CREATE task_graph SET goal = 'do the work', goal_ref = $g, created_at = $n, updated_at = $n",
                        {"g": GID, "n": _START})
     await db.query("CREATE task_node SET graph = $gr, node_id = 'n1', kind = 'think', brief = 'b', "
                    "success_criteria = 's', status = 'done', created_at = $n, updated_at = $n",

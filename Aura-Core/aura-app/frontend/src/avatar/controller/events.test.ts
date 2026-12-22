@@ -147,7 +147,7 @@ describe("EventsLayer", () => {
       const input = createInput({ t: 0 });
 
       // Update for 600ms (max pulse duration)
-      let lastOutput: Record<string, number> = {};
+      let lastOutput: ReturnType<typeof layer.update> = {};
       for (let i = 0; i <= 36; i++) { // 36 frames at 60fps = 600ms
         const t = i / 60;
         lastOutput = layer.update(t, 1 / 60, input);
@@ -155,7 +155,7 @@ describe("EventsLayer", () => {
 
       // After 600ms, pulse should be finished (all channels zero)
       for (const value of Object.values(lastOutput)) {
-        expect(Math.abs(value)).toBeLessThan(0.001);
+        expect(Math.abs(value ?? NaN)).toBeLessThan(0.001);
       }
     });
 
@@ -210,7 +210,7 @@ describe("EventsLayer", () => {
       // After reset, no pulses should be active
       const output = layer.update(2.5, 1 / 60, input);
       for (const value of Object.values(output)) {
-        expect(Math.abs(value)).toBeLessThan(0.001);
+        expect(Math.abs(value ?? NaN)).toBeLessThan(0.001);
       }
     });
   });

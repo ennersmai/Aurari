@@ -67,9 +67,8 @@ describe("W3-35 Controller Skeleton", () => {
       for (const [name, layer] of Object.entries(mockLayers)) {
         mixer.registerLayer({
           name: name as LayerName,
-          groups: ownershipData[Object.keys(CHANNELS_BY_GROUP).find(g => 
-            ownershipData[g].layers.some(l => l.layer === name)
-          ) || "body"].layers.map(l => l.layer),
+          groups: (Object.keys(CHANNELS_BY_GROUP) as Array<keyof typeof ownershipData>)
+            .filter(g => ownershipData[g].layers.some(l => l.layer === name)),
           update: (t, dt, input) => layer.update(t, dt, input),
         });
       }
@@ -301,8 +300,8 @@ describe("W3-35 Controller Skeleton", () => {
 
         // Run for 100 frames
         const frames = 100;
-        const outputs1: Array<Record<string, number>> = [];
-        const outputs2: Array<Record<string, number>> = [];
+        const outputs1: Array<Partial<Record<string, number>>> = [];
+        const outputs2: Array<Partial<Record<string, number>>> = [];
 
         for (let frame = 0; frame < frames; frame++) {
           const t = frame / 60;
@@ -319,10 +318,10 @@ describe("W3-35 Controller Skeleton", () => {
           const out2 = outputs2[i];
           
           for (const key of Object.keys(out1)) {
-            expect(out1[key]).toBeCloseTo(out2[key], 10);
+            expect(out1[key]).toBeCloseTo(out2[key] ?? NaN, 10);
           }
           for (const key of Object.keys(out2)) {
-            expect(out2[key]).toBeCloseTo(out1[key], 10);
+            expect(out2[key]).toBeCloseTo(out1[key] ?? NaN, 10);
           }
         }
       });
@@ -439,7 +438,7 @@ describe("W3-35 Controller Skeleton", () => {
 
     it("gesture layer should not be in face groups", () => {
       // Gesture should only be in arms, body, head (not upperFace, lowerFace, eyes, jaw)
-      const faceGroups = ["upperFace", "lowerFace", "eyes", "jaw"];
+      const faceGroups = ["upperFace", "lowerFace", "eyes", "jaw"] as const;
       
       for (const group of faceGroups) {
         const gestureLayer = ownershipData[group].layers.find(l => l.layer === "gesture");
@@ -447,7 +446,7 @@ describe("W3-35 Controller Skeleton", () => {
       }
 
       // But should be in arms, body, head
-      const bodyGroups = ["arms", "body", "head"];
+      const bodyGroups = ["arms", "body", "head"] as const;
       for (const group of bodyGroups) {
         const gestureLayer = ownershipData[group].layers.find(l => l.layer === "gesture");
         expect(gestureLayer).toBeDefined();

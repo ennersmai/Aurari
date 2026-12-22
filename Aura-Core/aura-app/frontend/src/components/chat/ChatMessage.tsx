@@ -53,7 +53,7 @@ export default function ChatMessage({ message, isLastMessage = false, onViewChar
           padding: '2px',
         }}
       >
-        {isUser ? <PersonIcon sx={{ fontSize: 26 }} /> : <SpiralAvatar size={34} />}
+        {isUser ? <PersonIcon sx={{ fontSize: 26 }} /> : <SpiralAvatar size={34} staticIcon />}
       </Avatar>
       
       <Box sx={{ maxWidth: 'calc(100% - 60px)' }}>

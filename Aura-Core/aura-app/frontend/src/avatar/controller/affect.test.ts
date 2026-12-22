@@ -46,7 +46,7 @@ describe("AffectLayer", () => {
 
       // All face channels should be 0 (or very close to 0)
       for (const [channel, value] of Object.entries(output)) {
-        expect(Math.abs(value)).toBeLessThan(0.001);
+        expect(Math.abs(value ?? NaN)).toBeLessThan(0.001);
       }
     });
 
@@ -335,7 +335,7 @@ describe("AffectLayer", () => {
       const jsonPath = path.resolve(__dirname, "./tables/au_to_arkit.json");
       const data = JSON.parse(fs.readFileSync(jsonPath, "utf-8"));
 
-      for (const au of Object.values(data.mappings)) {
+      for (const au of Object.values<Record<string, number>>(data.mappings)) {
         for (const shape of Object.keys(au)) {
           expect(ARKIT_BLEND_SHAPES).toContain(shape);
         }

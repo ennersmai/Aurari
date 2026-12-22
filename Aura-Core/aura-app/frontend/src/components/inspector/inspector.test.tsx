@@ -16,7 +16,7 @@ import { TokenBar } from './TokenBar';
 import { TurnDetailView, TurnList } from './TurnViews';
 import { fetchTurns, type TurnDetail } from '../../services/inspectorService';
 
-const span = (over: Record<string, unknown>) => ({
+const span = (over: { name: string; start_ms: number } & Record<string, unknown>) => ({
   parent: null, duration_ms: 10, model: null, tokens_in: null, tokens_out: null,
   tokens_estimated: null, cost_usd: null, attrs: {}, kind: 'stage', ...over,
 });

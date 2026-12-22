@@ -107,8 +107,10 @@ async def test_plan_task_end_to_end_on_real_schema(db, monkeypatch, tmp_path):
     started: list[str] = []  # the scheduler would call real models; its tests are in the unit suite
     monkeypatch.setattr(ts, "get_task_scheduler",
                         lambda: type("S", (), {"start": staticmethod(started.append)})())
+    await db.query("""CREATE goal:linked SET name='n', description='d', goal_type='creative',
+                      origin='test', created=time::now(), updated=time::now(), criteria=[]""")
     result = await plan_task.run({
-        "goal": "g", "_requester_role": "owner",
+        "goal": "g", "goal_id": "linked", "_requester_role": "owner",
         "nodes": [
             {"id": "a", "kind": "research", "brief": "b", "success_criteria": "c"},
             {"id": "b", "kind": "think", "brief": "b", "success_criteria": "c", "depends_on": ["a"]},
@@ -116,6 +118,7 @@ async def test_plan_task_end_to_end_on_real_schema(db, monkeypatch, tmp_path):
     })
     assert result["success"], result
     graph = await store.get_graph(result["graph_id"])
+    assert graph.goal_ref == "goal:linked"
     assert graph.status == "planned" and graph.budget_usd == 2.0 and graph.budget_minutes == 120
     nodes = await store.list_nodes(result["graph_id"])
     assert [n.budget_share for n in nodes] == [0.5, 0.5]

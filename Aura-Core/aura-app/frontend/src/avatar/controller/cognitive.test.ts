@@ -27,7 +27,7 @@ function createInput(overrides: Partial<ControllerInput> = {}): ControllerInput 
 
 // Run N frames to let smooth transitions converge
 function runFrames(layer: CognitiveLayer, input: ControllerInput, frames: number) {
-  let output: ReturnType<typeof layer.update>;
+  let output: ReturnType<typeof layer.update> = {};
   for (let i = 0; i < frames; i++) {
     output = layer.update(i / 60, 1 / 60, input);
   }

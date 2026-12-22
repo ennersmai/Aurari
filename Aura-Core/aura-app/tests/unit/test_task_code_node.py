@@ -284,6 +284,28 @@ async def test_build_errors_clean_up(env, monkeypatch, mode):
     assert client.sessions and set(client.aborted) == set(client.sessions)
     assert [Path(p).resolve() for p in worktrees(ws)] == [ws.resolve()]
     assert branch_exists(ws) == (mode == "unexpected")
+    if mode == "offline":
+        # Reusing the same graph and node IDs must find neither stale path nor branch.
+        store.graphs.clear()
+        retry = await start(sched, store, [code()])
+        await finish(sched, retry)
+        assert retry == gid and "offline" in node(store, retry).report
+        assert not branch_exists(ws)
+
+
+async def test_failure_during_merge_wait_preserves_branch(env, monkeypatch):
+    sched, store, client, decisions, ws = env
+
+    async def unavailable(*args, **kwargs):
+        raise RuntimeError("decision store unavailable")
+
+    monkeypatch.setattr(decisions, "create", unavailable)
+    gid = await start(sched, store, [code()])
+    await finish(sched, gid)
+    assert "decision store unavailable" in node(store, gid).report
+    assert client.sessions and set(client.aborted) == set(client.sessions)
+    assert [Path(p).resolve() for p in worktrees(ws)] == [ws.resolve()]
+    assert branch_exists(ws)
 
 
 async def test_full_flow_worktree_session_and_merge_after_approval(env, tmp_path):
